@@ -79,6 +79,7 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod state_db_recovery;
+mod web_cmd;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -173,6 +174,9 @@ enum Subcommand {
 
     /// [experimental] Run the app server or related tooling.
     AppServer(AppServerCommand),
+
+    /// Launch the separately installed codex-web browser UI.
+    Web(web_cmd::WebCommand),
 
     /// [experimental] Manage the app-server daemon with remote control enabled.
     RemoteControl(RemoteControlCommand),
@@ -1152,6 +1156,14 @@ async fn cli_main(
             )
             .await?;
             handle_app_exit(exit_info, daemon_cli_executable.as_deref())?;
+        }
+        Some(Subcommand::Web(web_cli)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "web",
+            )?;
+            web_cmd::run(web_cli)?;
         }
         Some(Subcommand::TcpTunnel(args)) => {
             return codex_tcp_tunnel::run(args).await;
@@ -2343,6 +2355,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::RemoteControl(remote_control)) => Some(remote_control.subcommand_name()),
         Some(Subcommand::Mcp(_)) => Some("mcp"),
         Some(Subcommand::Plugin(_)) => Some("plugin"),
+        Some(Subcommand::Web(_)) => Some("web"),
         Some(Subcommand::MigrateRollouts(_)) => Some("migrate-rollouts"),
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         Some(Subcommand::App(_)) => Some("app"),
@@ -2796,6 +2809,28 @@ mod tests {
     use codex_protocol::ThreadId;
     use codex_tui::TokenUsage;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn web_launcher_parses_as_an_optional_subcommand() {
+        for args in [
+            vec![
+                "codex",
+                "web",
+                "--port",
+                "4200",
+                "--web-bin",
+                "/tmp/codex-web",
+            ],
+            vec!["codex", "web", "--version"],
+        ] {
+            let cli = MultitoolCli::try_parse_from(args).unwrap();
+            assert!(matches!(cli.subcommand, Some(Subcommand::Web(_))));
+            assert_eq!(
+                unsupported_subcommand_name_for_strict_config(&cli.subcommand),
+                Some("web")
+            );
+        }
+    }
 
     #[test]
     fn interactive_tui_future_stays_bounded() {

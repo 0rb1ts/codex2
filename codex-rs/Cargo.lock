@@ -1129,6 +1129,7 @@ dependencies = [
  "axum-core",
  "base64 0.22.1",
  "bytes",
+ "form_urlencoded",
  "futures-util",
  "http 1.4.0",
  "http-body 1.0.1",
@@ -1144,6 +1145,7 @@ dependencies = [
  "serde_core",
  "serde_json",
  "serde_path_to_error",
+ "serde_urlencoded",
  "sha1 0.10.6",
  "sync_wrapper",
  "tokio",
@@ -5369,6 +5371,21 @@ dependencies = [
  "schemars 0.8.22",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "codex-web-ui"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "clap",
+ "codex-uds",
+ "codex-utils-home-dir",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

@@ -110,6 +110,7 @@ members = [
     "otel-trace-websocket",
     "tcp-tunnel",
     "tui",
+    "web-ui",
     "user-verification",
     "tools",
     "v8-poc",

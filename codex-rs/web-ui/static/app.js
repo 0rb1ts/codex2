@@ -1,0 +1,3433 @@
+const embeddedAgent = window.parent !== window && new URLSearchParams(location.search).get("pane") === "agent";
+const embeddedThreadId = window.parent !== window && ["question", "agent"].includes(new URLSearchParams(location.search).get("pane"))
+  ? new URLSearchParams(location.search).get("thread") : null;
+const embeddedPaneToken = new URLSearchParams(location.search).get("view");
+const postToParent = message => window.parent.postMessage({ ...message, paneToken: embeddedPaneToken }, location.origin);
+const SESSION_CACHE_LIMIT = 12;
+const DRAFT_STORAGE_PREFIX = "codex.web.draft.";
+const TURN_HYDRATION_CONCURRENCY = 2;
+const TURN_HYDRATION_PAGE_SIZE = 100;
+if (embeddedThreadId) document.body.classList.add("embedded-question", "sidebar-collapsed");
+if (embeddedAgent) document.body.classList.add("embedded-agent");
+
+function readCollapsedProjects() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("codex.web.collapsedProjects") || "[]");
+    return new Set(Array.isArray(saved) ? saved : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function readHiddenProjects() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("codex.web.hiddenProjects") || "[]");
+    return new Set((Array.isArray(saved) ? saved : []).filter((path) => typeof path === "string" && path.trim()).map(normalizeProjectPath));
+  } catch {
+    return new Set();
+  }
+}
+
+const state = {
+  socket: null,
+  rpc: null,
+  threads: [],
+  threadsNextCursor: null,
+  archived: false,
+  threadsQueryVersion: 0,
+  threadsLoadingMore: false,
+  threadTurnsCursor: null,
+  loadingOlderTurns: false,
+  olderTurnsPromise: null,
+  threadOpenRequestId: 0,
+  threadOpenTarget: null,
+  searchTimer: null,
+  models: [],
+  activeThread: null,
+  activeThreadArchived: false,
+  items: [],
+  running: false,
+  turnId: null,
+  runtimes: new Map(),
+  renderFrame: null,
+  activityTimer: null,
+  reconnectTimer: null,
+  reconnectDelay: 1000,
+  connected: false,
+  disposing: false,
+  account: null,
+  accountKnown: false,
+  requiresOpenaiAuth: null,
+  accountReadVersion: 0,
+  accountError: "",
+  login: null,
+  loginBusy: false,
+  loginError: "",
+  loginNotice: "",
+  loginCompletions: new Map(),
+  allowedLoginMethods: null,
+  creating: false,
+  diff: "",
+  pendingImages: [],
+  approval: null,
+  approvals: [],
+  activity: [],
+  search: "",
+  collapsedProjects: readCollapsedProjects(),
+  hiddenProjects: readHiddenProjects(),
+  branches: {},
+  branchRevision: 0,
+  historyBusy: new Set(),
+  forkOperation: null,
+  drafts: new Map(),
+  turnHydrationQueue: [],
+  turnHydrationActive: 0,
+  turnHydrationSequence: 0,
+  messageIndexGeneration: 0,
+  messageIndex: null,
+  questionContext: null,
+  expandWorking: localStorage.getItem("codex.web.expandWorking") === "true",
+  approvalPolicy: localStorage.getItem("codex.web.approvalPolicy") || "",
+  newSessionModel: localStorage.getItem("codex.web.newSessionModel") || "",
+  newSessionEffort: localStorage.getItem("codex.web.newSessionEffort") || "",
+};
+
+const $ = (selector) => document.querySelector(selector);
+const icon = (name, className = "") => `<svg class="ui-icon${className ? ` ${className}` : ""}" aria-hidden="true"><use href="#icon-${name}" /></svg>`;
+const esc = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[char]));
+const transcript = new CodexTranscript.View($("#conversation"), $("#follow-latest"));
+
+function touchCacheEntry(cache, key, value) {
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function runtimeIsBusy(runtime) {
+  return Boolean(runtime.running || runtime.sending || runtime.stopping || runtime.inflight
+    || runtime.activeItems.size || runtime.pending.size || runtime.pendingSteers.size);
+}
+
+function protectedThreadIds() {
+  return new Set([
+    state.activeThread?.thread?.id,
+    state.threadOpenTarget,
+    embeddedThreadId,
+    questionPane?.threadId,
+    ...questionTabs(),
+  ].filter(Boolean));
+}
+
+function persistDraft(threadId, draft) {
+  try {
+    sessionStorage.setItem(`${DRAFT_STORAGE_PREFIX}${threadId}`, JSON.stringify(draft));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function saveSessionDraft(threadId, draft) {
+  if (!threadId) return;
+  const hasContent = Boolean(draft?.text || draft?.images?.length);
+  if (!hasContent) {
+    state.drafts.delete(threadId);
+    try { sessionStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${threadId}`); } catch {}
+    return;
+  }
+  touchCacheEntry(state.drafts, threadId, draft);
+  persistDraft(threadId, draft);
+  pruneSessionCaches();
+}
+
+function loadSessionDraft(threadId) {
+  if (!threadId) return null;
+  const cached = state.drafts.get(threadId);
+  if (cached) {
+    touchCacheEntry(state.drafts, threadId, cached);
+    pruneSessionCaches();
+    return cached;
+  }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(`${DRAFT_STORAGE_PREFIX}${threadId}`) || "null");
+    if (saved && (saved.text || saved.images?.length)) {
+      touchCacheEntry(state.drafts, threadId, saved);
+      pruneSessionCaches();
+      return saved;
+    }
+  } catch {}
+  return null;
+}
+
+function pruneSessionCaches() {
+  const protectedIds = protectedThreadIds();
+  for (const [threadId, runtime] of state.runtimes) {
+    if (state.runtimes.size <= SESSION_CACHE_LIMIT) break;
+    if (!protectedIds.has(threadId) && !runtimeIsBusy(runtime)) state.runtimes.delete(threadId);
+  }
+  for (const [threadId, draft] of state.drafts) {
+    if (state.drafts.size <= SESSION_CACHE_LIMIT) break;
+    if (!protectedIds.has(threadId) && persistDraft(threadId, draft)) state.drafts.delete(threadId);
+  }
+}
+
+function unsubscribeInactiveThread(threadId) {
+  if (!threadId || threadId === state.activeThread?.thread?.id || threadId === state.threadOpenTarget) return;
+  api("thread/unsubscribe", { threadId }).catch((error) => console.warn(`thread/unsubscribe failed for ${threadId}`, error));
+}
+
+function runtimeFor(threadId = state.activeThread?.thread?.id) {
+  if (!threadId) return null;
+  if (!state.runtimes.has(threadId)) state.runtimes.set(threadId, {
+    running: false, sending: false, stopping: false, turnId: null, startedAt: null,
+    phase: "working", detail: "", activeItems: new Map(), completedTurns: new Set(), pending: new Map(), pendingSteers: new Map(), turns: new Map(), turnHydration: new Map(), tokenUsage: null,
+  });
+  const runtime = touchCacheEntry(state.runtimes, threadId, state.runtimes.get(threadId));
+  pruneSessionCaches();
+  return runtime;
+}
+
+function syncRuntime() {
+  const runtime = runtimeFor();
+  state.running = Boolean(runtime?.running || runtime?.sending);
+  state.turnId = runtime?.turnId || null;
+}
+
+function rememberTurn(runtime, turn) {
+  const previous = runtime.turns.get(turn.id) || {};
+  const startedAt = turn.startedAt != null ? turn.startedAt * 1000 : previous.startedAt ?? (turn.status === "inProgress" ? Date.now() : null);
+  const completedAt = turn.completedAt != null ? turn.completedAt * 1000 : previous.completedAt ?? (turn.status !== "inProgress" && previous.status === "inProgress" ? Date.now() : null);
+  runtime.turns.set(turn.id, { status: turn.status, startedAt, completedAt, itemsView: turn.itemsView || previous.itemsView,
+    durationMs: turn.durationMs ?? previous.durationMs ?? (startedAt != null && completedAt != null ? completedAt - startedAt : null) });
+}
+
+function activityPhase(item) {
+  return ({ reasoning: "thinking", agentMessage: "responding", plan: "planning",
+    commandExecution: "command", fileChange: "files", mcpToolCall: "tools",
+    dynamicToolCall: "tools", collabAgentToolCall: "agents", contextCompaction: "compacting",
+    webSearch: "searching", imageGeneration: "images", sleep: "waiting" })[item?.type] || "working";
+}
+
+function renderActivity() {
+  const runtime = runtimeFor();
+  const active = Boolean(runtime?.running || runtime?.sending);
+  const approval = state.approvals.some((request) => request.params?.threadId === state.activeThread?.thread?.id);
+  const phase = !state.rpc ? "offline" : approval ? "approval" : runtime?.stopping ? "stopping" : runtime?.sending && !runtime?.running ? "sending" : runtime?.phase || "working";
+  const labels = { working: "Working", thinking: "Thinking", responding: "Writing response", planning: "Planning", command: "Running command", files: "Applying changes", tools: "Using tools", agents: "Working with agents", compacting: "Compacting context", searching: "Searching", images: "Generating image", waiting: "Waiting", sending: "Sending message", stopping: "Stopping", approval: "Waiting for approval", offline: "Disconnected", retrying: "Retrying" };
+  $("#run-state").hidden = !active && !approval;
+  $("#run-state").dataset.phase = phase;
+  $("#run-state-label").textContent = labels[phase] || "Working";
+  const detail = phase === "offline" ? "Run state will sync after reconnecting" : runtime?.detail || "";
+  $("#run-state-detail").textContent = detail;
+  $("#run-state-detail").title = detail;
+  $("#run-state-time").textContent = active && runtime?.startedAt ? CodexTranscript.duration(Date.now() - runtime.startedAt) : "";
+  $("#conversation").setAttribute("aria-busy", String(active));
+  transcript.updateWorkLabels(runtime?.turns);
+  if (active && !document.hidden && !state.activityTimer) state.activityTimer = setInterval(renderActivity, 1000);
+  if ((!active || document.hidden) && state.activityTimer) { clearInterval(state.activityTimer); state.activityTimer = null; }
+}
+
+function scheduleChatRender() {
+  if (state.renderFrame != null) return;
+  state.renderFrame = requestAnimationFrame(() => {
+    state.renderFrame = null;
+    renderConversation();
+    renderActivity();
+  });
+}
+
+function hydrateTurnItems(turns, { placeholders = false } = {}) {
+  return turns.flatMap((turn) => {
+    let sawUserMessage = false;
+    const items = (turn.items || []).map((item, index, all) => {
+      const steer = item.type === "userMessage" && sawUserMessage;
+      if (item.type === "userMessage") sawUserMessage = true;
+      return {
+        item: turn.status !== "inProgress" && item.status === "inProgress" ? { ...item, status: turn.status } : item, turnId: turn.id,
+        live: turn.status === "inProgress" && (item.status === "inProgress" || (index === all.length - 1 && ["reasoning", "agentMessage"].includes(item.type))),
+        interrupted: turn.status === "interrupted" && index === all.length - 1,
+        steer,
+      };
+    });
+    if (placeholders && turn.itemsView === "summary") {
+      const finalIndex = items.findIndex((entry) => entry.item.type === "agentMessage");
+      const placeholder = {
+        turnId: turn.id,
+        lazy: true,
+        item: { id: `work-placeholder-${turn.id}`, type: "workPlaceholder", hydrationStatus: "idle" },
+      };
+      items.splice(finalIndex >= 0 ? finalIndex : items.length, 0, placeholder);
+    }
+    if (["failed", "interrupted"].includes(turn.status)) items.push({ turnId: turn.id, item: { id: `turn-status-${turn.id}`, type: "turnStatus", status: turn.status, message: turn.error?.message } });
+    return items;
+  });
+}
+
+function workPlaceholder(threadId, turnId) {
+  if (threadId !== state.activeThread?.thread?.id) return null;
+  return state.items.find((entry) => entry.turnId === turnId && entry.item.type === "workPlaceholder") || null;
+}
+
+function setTurnHydrationStatus(threadId, turnId, status) {
+  const runtime = state.runtimes.get(threadId);
+  runtime?.turnHydration.set(turnId, status);
+  const placeholder = workPlaceholder(threadId, turnId);
+  if (placeholder) {
+    placeholder.item = { ...placeholder.item, hydrationStatus: status };
+    placeholder.revision = (placeholder.revision || 0) + 1;
+  }
+}
+
+function replaceHydratedTurn(threadId, turnId, items) {
+  if (threadId !== state.activeThread?.thread?.id) return;
+  const runtime = runtimeFor(threadId);
+  const metadata = runtime.turns.get(turnId) || {};
+  const hydrated = hydrateTurnItems([{
+    id: turnId,
+    status: metadata.status || "completed",
+    startedAt: metadata.startedAt == null ? null : metadata.startedAt / 1000,
+    completedAt: metadata.completedAt == null ? null : metadata.completedAt / 1000,
+    durationMs: metadata.durationMs,
+    itemsView: "full",
+    items,
+  }]);
+  const current = state.items.filter((entry) => entry.turnId === turnId && entry.item.type !== "workPlaceholder");
+  const currentById = new Map(current.map((entry) => [entry.item.clientId || entry.item.id, entry]));
+  const merged = hydrated.map((entry) => {
+    const existing = currentById.get(entry.item.clientId || entry.item.id);
+    if (!existing) return entry;
+    currentById.delete(entry.item.clientId || entry.item.id);
+    return existing.live || existing.pending || existing.revision != null || runtime.activeItems.has(existing.item.id)
+      ? existing
+      : entry;
+  });
+  for (const entry of current.filter((entry) => currentById.has(entry.item.clientId || entry.item.id))) {
+    const finalIndex = merged.findIndex((candidate) => candidate.item.type === "agentMessage" && candidate.item.phase === "final_answer");
+    if (entry.item.type === "userMessage" && !entry.steer) merged.unshift(entry);
+    else merged.splice(finalIndex >= 0 ? finalIndex : merged.length, 0, entry);
+  }
+  const firstIndex = state.items.findIndex((entry) => entry.turnId === turnId);
+  const retained = state.items.filter((entry) => entry.turnId !== turnId);
+  const insertionIndex = firstIndex < 0
+    ? retained.length
+    : state.items.slice(0, firstIndex).filter((entry) => entry.turnId !== turnId).length;
+  retained.splice(insertionIndex, 0, ...merged);
+  state.items = retained;
+  runtime.turns.set(turnId, { ...metadata, itemsView: "full" });
+  runtime.turnHydration.set(turnId, "full");
+  renderConversation(true);
+  if (!$("#inspector").hidden) renderInspector();
+}
+
+async function fetchTurnItems(threadId, turnId) {
+  const items = [];
+  let cursor = null;
+  const seen = new Set();
+  do {
+    if (threadId !== state.activeThread?.thread?.id) throw new Error("Turn hydration superseded by session navigation");
+    const response = await api("thread/items/list", {
+      threadId,
+      turnId,
+      limit: TURN_HYDRATION_PAGE_SIZE,
+      sortDirection: "asc",
+      ...(cursor ? { cursor } : {}),
+    });
+    items.push(...(response.data || []).map((entry) => entry.item));
+    const nextCursor = response.nextCursor || null;
+    if (nextCursor && seen.has(nextCursor)) throw new Error("App-server returned a repeated item cursor");
+    if (nextCursor) seen.add(nextCursor);
+    cursor = nextCursor;
+  } while (cursor);
+  return items;
+}
+
+function pumpTurnHydrationQueue() {
+  state.turnHydrationQueue.sort((left, right) => right.priority - left.priority || left.sequence - right.sequence);
+  while (state.turnHydrationActive < TURN_HYDRATION_CONCURRENCY && state.turnHydrationQueue.length) {
+    const task = state.turnHydrationQueue.shift();
+    const runtime = state.runtimes.get(task.threadId);
+    if (!runtime || task.threadId !== state.activeThread?.thread?.id || !workPlaceholder(task.threadId, task.turnId)) {
+      if (runtime?.turnHydration.get(task.turnId) === "queued") runtime.turnHydration.set(task.turnId, "idle");
+      continue;
+    }
+    state.turnHydrationActive += 1;
+    setTurnHydrationStatus(task.threadId, task.turnId, "loading");
+    renderConversation(true);
+    fetchTurnItems(task.threadId, task.turnId)
+      .then((items) => {
+        if (task.threadId === state.activeThread?.thread?.id) replaceHydratedTurn(task.threadId, task.turnId, items);
+        else runtime.turnHydration.delete(task.turnId);
+      })
+      .catch((error) => {
+        if (task.threadId === state.activeThread?.thread?.id) {
+          setTurnHydrationStatus(task.threadId, task.turnId, "failed");
+          renderConversation(true);
+          console.warn(`Could not load activity for ${task.turnId}`, error);
+        }
+      })
+      .finally(() => {
+        state.turnHydrationActive -= 1;
+        pumpTurnHydrationQueue();
+      });
+  }
+}
+
+function requestTurnHydration(turnId, priority = 50) {
+  const threadId = state.activeThread?.thread?.id;
+  const runtime = runtimeFor(threadId);
+  if (!threadId || !runtime || !workPlaceholder(threadId, turnId)) return;
+  const status = runtime.turnHydration.get(turnId);
+  if (["queued", "loading", "full"].includes(status)) {
+    const queued = state.turnHydrationQueue.find((task) => task.threadId === threadId && task.turnId === turnId);
+    if (queued) queued.priority = Math.max(queued.priority, priority);
+    return;
+  }
+  runtime.turnHydration.set(turnId, "queued");
+  state.turnHydrationQueue.push({ threadId, turnId, priority, sequence: state.turnHydrationSequence++ });
+  pumpTurnHydrationQueue();
+}
+
+function hydrateLoadedTurnDetails(priority = 70) {
+  const turnIds = [...new Set(state.items.filter((entry) => entry.item.type === "workPlaceholder").map((entry) => entry.turnId))];
+  turnIds.reverse().forEach((turnId, index) => requestTurnHydration(turnId, priority - index));
+}
+
+function prefetchRecentTurnDetails(turns) {
+  const threadId = state.activeThread?.thread?.id;
+  const recent = [...turns].reverse().filter((turn) => turn.itemsView === "summary").slice(0, 3).map((turn) => turn.id);
+  const schedule = window.requestIdleCallback || ((callback) => window.setTimeout(callback, 80));
+  schedule(() => {
+    if (threadId === state.activeThread?.thread?.id) recent.forEach((turnId, index) => requestTurnHydration(turnId, 20 - index));
+  });
+}
+
+class JsonRpc {
+  constructor(socket) {
+    this.socket = socket;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.handlers = new Set();
+    socket.addEventListener("message", (event) => this.receive(event.data));
+    socket.addEventListener("close", () => {
+      for (const entry of this.pending.values()) entry.reject(new Error("Connection closed"));
+      this.pending.clear();
+    });
+  }
+
+  request(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  notify(method, params) {
+    this.socket.send(JSON.stringify(params === undefined ? { method } : { method, params }));
+  }
+
+  respond(id, result) {
+    this.socket.send(JSON.stringify({ id, result }));
+  }
+
+  reject(id, code, message) {
+    this.socket.send(JSON.stringify({ id, error: { code, message } }));
+  }
+
+  receive(raw) {
+    let message;
+    try { message = JSON.parse(raw); } catch { return; }
+    if (message.type === "bridgeError") {
+      setConnection("error", message.message || "Local app-server is unavailable");
+      return;
+    }
+    if (message.id !== undefined && message.method) {
+      handleServerRequest(message);
+      return;
+    }
+    if (message.id !== undefined) {
+      const entry = this.pending.get(message.id);
+      if (!entry) return;
+      this.pending.delete(message.id);
+      if (message.error) entry.reject(new Error(message.error.message || `${entry.method} failed`));
+      else entry.resolve(message.result);
+      return;
+    }
+    if (message.method) handleNotification(message.method, message.params || {});
+  }
+}
+
+function setConnection(mode, label) {
+  state.connected = mode === "online";
+  agentsView.connection(state.connected);
+  const dot = $("#connection-dot");
+  dot.className = `status-dot ${mode}`;
+  $("#connection-label").textContent = label || (mode === "online" ? "Connected" : "Connecting");
+  renderAccount();
+  renderBackendNotice();
+  renderLoginDialog();
+}
+
+function syncThemeControl() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const label = `Switch to ${dark ? "light" : "dark"} theme`;
+  const button = $("#theme-toggle");
+  button.querySelector("use")?.setAttribute("href", dark ? "#icon-sun" : "#icon-moon");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.setAttribute("aria-pressed", String(dark));
+}
+
+function toggleTheme() {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("codex.web.theme", theme); } catch {}
+  syncThemeControl();
+}
+
+function syncWorkViewControl() {
+  const button = $("#work-view-toggle");
+  const label = state.expandWorking ? "Collapse all Working sections" : "Expand all Working sections";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.setAttribute("aria-pressed", String(state.expandWorking));
+}
+
+function toggleWorkView() {
+  state.expandWorking = !state.expandWorking;
+  try { localStorage.setItem("codex.web.expandWorking", String(state.expandWorking)); } catch {}
+  syncWorkViewControl();
+  renderConversation();
+  if (state.expandWorking) hydrateLoadedTurnDetails();
+}
+
+function toast(message, kind = "info") {
+  const node = document.createElement("div");
+  node.className = `toast ${kind}`;
+  node.textContent = message;
+  $("#toast-root").append(node);
+  window.setTimeout(() => node.remove(), 4200);
+}
+
+function api(method, params) {
+  if (!state.rpc) return Promise.reject(new Error("Not connected to the local app-server"));
+  return state.rpc.request(method, params);
+}
+
+function reconnect() {
+  if (state.disposing || state.reconnectTimer) return;
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    connect().catch(() => reconnect());
+  }, state.reconnectDelay);
+  state.reconnectDelay = Math.min(state.reconnectDelay * 2, 15000);
+}
+
+async function connect() {
+  setConnection("connecting", "Connecting");
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${protocol}//${location.host}/ws`);
+  state.socket = socket;
+  socket.addEventListener("close", () => {
+    if (state.socket !== socket) return;
+    setConnection("error", "Disconnected");
+    state.rpc = null;
+    state.approvals = [];
+    state.approval = null;
+    renderApproval();
+    renderHeader();
+    reconnect();
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      socket.addEventListener("open", resolve, { once: true });
+      socket.addEventListener("error", () => reject(new Error("Could not open the local bridge")), { once: true });
+      socket.addEventListener("close", () => reject(new Error("Local bridge closed before connecting")), { once: true });
+    });
+    state.rpc = new JsonRpc(socket);
+    await api("initialize", {
+      clientInfo: { name: "codex-web-ui", title: "Codex Web", version: "0.1.0" },
+      capabilities: { experimentalApi: true, requestAttestation: false, mcpServerOpenaiFormElicitation: true },
+    });
+    state.rpc.notify("initialized");
+  } catch (error) {
+    if (state.socket === socket) state.rpc = null;
+    socket.close();
+    renderHeader();
+    throw error;
+  }
+  state.reconnectDelay = 1000;
+  setConnection("online", "Connected");
+  loadLoginRequirements();
+  renderHeader();
+  if (state.activeThread) await openThread(state.activeThread.thread.id, true);
+  await loadBranchLinks();
+  if (embeddedThreadId && !state.activeThread) await openThread(embeddedThreadId);
+  await Promise.allSettled([loadModels(), refreshThreads(), loadAccount()]);
+  if (!embeddedThreadId) recoverLoadedForks().catch(error => toast(error.message, "error"));
+}
+
+const questionPane = { ticket: 0, threadId: null, rootId: null, tabsByRoot: new Map(), closedByRoot: new Map(), drafts: new Map(), argument: "", token: null, configured: false };
+const agentsView = new CodexAgents.Controller({
+  api,
+  closeQuestion: closeQuestionPane,
+  closeSidebar: closeMobileSidebar,
+  capturePosition: () => ({ threadId: state.activeThread?.thread?.id, anchor: transcript.captureAnchor(), follow: transcript.follow }),
+  restorePosition: position => { if (position.threadId === state.activeThread?.thread?.id) transcript.restorePosition(position.follow, position.anchor); },
+  askParent: thread => {
+    state.questionContext = { label: "Selected agent", quote: `Subagent: ${CodexAgents.nameOf(thread)}\nThread: ${thread.id}\nRole: ${thread.agentRole || "unspecified"}`, pending: true, threadId: state.activeThread?.thread?.id };
+    renderQuestionContext();
+    $("#composer-input").focus();
+  },
+  openMain: async message => {
+    if (message.draft) saveSessionDraft(message.threadId, message.draft);
+    if (message.fork) await createIndependentFork({ sourceId: state.activeThread?.thread?.id, targetId: message.threadId });
+    else await openThread(message.threadId);
+    await refreshThreads();
+  },
+});
+
+function questionRootId(threadId) {
+  let rootId = state.branches[threadId]?.parentId;
+  const visited = new Set([threadId]);
+  while (state.branches[rootId]?.kind === "question" && !visited.has(rootId)) {
+    visited.add(rootId);
+    rootId = state.branches[rootId].parentId;
+  }
+  return rootId;
+}
+
+function questionTabs(rootId = questionPane.rootId) {
+  if (!rootId) return [];
+  if (!questionPane.tabsByRoot.has(rootId)) questionPane.tabsByRoot.set(rootId, []);
+  return questionPane.tabsByRoot.get(rootId);
+}
+
+function syncQuestionTabs(rootId) {
+  const tabs = questionTabs(rootId);
+  const available = tabs.filter(threadId => state.branches[threadId]?.kind === "question" && questionRootId(threadId) === rootId);
+  tabs.splice(0, tabs.length, ...available);
+  const closed = questionPane.closedByRoot.get(rootId) || new Set();
+  for (const link of Object.values(state.branches)) {
+    if (link.kind === "question" && questionRootId(link.threadId) === rootId && !closed.has(link.threadId) && !tabs.includes(link.threadId)) tabs.push(link.threadId);
+  }
+  return tabs;
+}
+
+function registerQuestionTab(threadId, rootId = questionPane.rootId) {
+  if (!rootId) return;
+  questionPane.closedByRoot.get(rootId)?.delete(threadId);
+  const tabs = questionTabs(rootId);
+  if (!tabs.includes(threadId)) tabs.push(threadId);
+}
+
+function renderQuestionTabs() {
+  const tabs = $("#question-tabs");
+  tabs.replaceChildren(...questionTabs().map((threadId, index) => {
+    const threadName = state.threads.find(thread => thread.id === threadId)?.name?.replace(/^Question:\s*/, "") || "Question";
+    const name = `${index + 1}. ${threadName}`;
+    const item = document.createElement("div");
+    item.className = "question-tab-item";
+    const button = document.createElement("button");
+    button.className = "question-tab";
+    button.type = "button";
+    button.role = "tab";
+    button.setAttribute("aria-selected", String(threadId === questionPane.threadId));
+    button.setAttribute("aria-controls", "question-frame");
+    button.dataset.questionThreadId = threadId;
+    button.title = name;
+    button.textContent = name;
+    const close = document.createElement("button");
+    close.className = "question-tab-close";
+    close.type = "button";
+    close.dataset.closeQuestionThreadId = threadId;
+    close.title = `Close ${name}`;
+    close.setAttribute("aria-label", `Close ${name}`);
+    close.innerHTML = icon("close");
+    item.append(button, close);
+    return item;
+  }));
+  requestAnimationFrame(() => tabs.querySelector('.question-tab[aria-selected="true"]')?.closest(".question-tab-item")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+}
+
+function rememberQuestionDraft() {
+  const frame = $("#question-frame");
+  if (questionPane.threadId && frame.contentWindow?.CodexQuestionPane) {
+    const draft = frame.contentWindow.CodexQuestionPane.capture();
+    if (draft.threadId === questionPane.threadId) questionPane.drafts.set(questionPane.threadId, draft);
+  }
+}
+
+function closeQuestionPane() {
+  const anchor = transcript.captureAnchor(), follow = transcript.follow;
+  const sourceId = state.activeThread?.thread?.id;
+  rememberQuestionDraft();
+  questionPane.ticket += 1;
+  questionPane.threadId = null;
+  questionPane.rootId = null;
+  $("#question-frame").src = "about:blank";
+  $("#question-frame").hidden = true;
+  $("#question-pane").hidden = true;
+  $("#question-divider").hidden = true;
+  $("#workspace-panes").classList.remove("question-open");
+  renderThreads();
+  requestAnimationFrame(() => { if (state.activeThread?.thread?.id === sourceId) transcript.restorePosition(follow, anchor); });
+}
+
+function beginQuestionPane() {
+  agentsView.close();
+  const anchor = transcript.captureAnchor(), follow = transcript.follow;
+  const sourceId = state.activeThread?.thread?.id;
+  rememberQuestionDraft();
+  questionPane.threadId = null;
+  const rootId = state.activeThread?.thread?.id;
+  questionPane.rootId = rootId;
+  syncQuestionTabs(rootId);
+  renderQuestionTabs();
+  const ticket = ++questionPane.ticket;
+  $("#question-frame").src = "about:blank";
+  $("#question-frame").hidden = true;
+  $("#question-pane").hidden = false;
+  $("#question-divider").hidden = false;
+  $("#workspace-panes").classList.add("question-open");
+  $("#question-pane-status").hidden = false;
+  $("#question-pane-status").textContent = "Opening question branch...";
+  $("#question-pane-title").textContent = "";
+  closeMobileSidebar();
+  closeDialog();
+  requestAnimationFrame(() => { if (state.activeThread?.thread?.id === sourceId) transcript.restorePosition(follow, anchor); });
+  return ticket;
+}
+
+function mountQuestionThread(threadId, ticket, argument = "") {
+  if (questionPane.ticket !== ticket || questionPane.rootId !== state.activeThread?.thread?.id) return;
+  rememberQuestionDraft();
+  registerQuestionTab(threadId);
+  questionPane.threadId = threadId;
+  questionPane.argument = argument;
+  questionPane.token = crypto.randomUUID();
+  questionPane.configured = false;
+  $("#question-frame").src = `/?pane=question&thread=${encodeURIComponent(threadId)}&view=${questionPane.token}`;
+  renderQuestionTabs();
+  renderThreads();
+}
+
+function selectQuestionTab(threadId) {
+  if (!questionTabs().includes(threadId) || questionPane.threadId === threadId) return;
+  const ticket = beginQuestionPane();
+  mountQuestionThread(threadId, ticket);
+}
+
+function closeQuestionTab(threadId) {
+  const rootId = questionPane.rootId;
+  const tabs = questionTabs(rootId);
+  const index = tabs.indexOf(threadId);
+  if (index < 0) return;
+  if (threadId === questionPane.threadId) rememberQuestionDraft();
+  tabs.splice(index, 1);
+  if (!questionPane.closedByRoot.has(rootId)) questionPane.closedByRoot.set(rootId, new Set());
+  questionPane.closedByRoot.get(rootId).add(threadId);
+  if (threadId !== questionPane.threadId) { renderQuestionTabs(); return; }
+  const next = tabs[Math.min(index, tabs.length - 1)];
+  if (!next) { closeQuestionPane(); return; }
+  mountQuestionThread(next, beginQuestionPane());
+}
+
+async function openQuestionBranch(source, entry, argument = "", operation = {}) {
+  if (embeddedThreadId) {
+    postToParent({ type: "codex:ask", source, entry, argument });
+    return;
+  }
+  const ticket = beginQuestionPane();
+  try {
+    const created = operation.created || await api("thread/fork", { threadId: source.id, lastTurnId: entry.turnId, excludeTurns: true, deferGoalContinuation: true });
+    operation.created = created;
+    upsertThread(created.thread);
+    if (!state.branches[created.thread.id]) await saveBranchLink(created.thread.id, source.id, entry, "question");
+    const rootId = questionRootId(created.thread.id);
+    registerQuestionTab(created.thread.id, rootId);
+    if (questionPane.rootId === rootId) renderQuestionTabs();
+    try {
+      const name = `Question: ${recordText(entry).replace(/\s+/g, " ").slice(0, 80) || "Selected record"}`;
+      await api("thread/name/set", { threadId: created.thread.id, name });
+      const thread = state.threads.find(item => item.id === created.thread.id);
+      if (thread) thread.name = name;
+      renderQuestionTabs();
+    } catch (error) { toast(`Question branch created; naming failed: ${error.message}`, "error"); }
+    renderBranchBar();
+    mountQuestionThread(created.thread.id, ticket, argument);
+    refreshThreads();
+  } catch (error) {
+    if (questionPane.ticket !== ticket) return;
+    $("#question-pane-status").textContent = error.message;
+    const retry = document.createElement("button");
+    retry.className = "quiet-button";
+    retry.textContent = "Retry";
+    retry.onclick = () => openQuestionBranch(source, entry, argument, operation);
+    $("#question-pane-status").append(retry);
+  }
+}
+
+async function selectThread(threadId) {
+  if (embeddedThreadId) { await openThread(threadId); return; }
+  const link = state.branches[threadId];
+  if (link?.kind !== "question") { await openThread(threadId); return; }
+  if (questionPane.threadId === threadId && !$("#question-pane").hidden) { closeDialog(); return; }
+  const rootId = questionRootId(threadId);
+  if (state.activeThread?.thread?.id !== rootId) await openThread(rootId);
+  if (state.activeThread?.thread?.id !== rootId) return;
+  registerQuestionTab(threadId, rootId);
+  mountQuestionThread(threadId, beginQuestionPane());
+}
+
+async function restoreQuestionContext() {
+  const link = state.branches[embeddedThreadId];
+  if (!link || link.kind !== "question") return;
+  let entry = state.items.find(row => row.item.id === link.itemId);
+  if (!entry) {
+    const response = await api("thread/items/read", { threadId: embeddedThreadId, turnId: link.turnId, itemIds: [link.itemId] });
+    entry = response.data?.[0];
+  }
+  const lastTurn = state.items.at(-1)?.turnId;
+  state.questionContext = { quote: recordText(entry), pending: lastTurn === link.turnId, threadId: embeddedThreadId, persistent: true };
+  renderQuestionContext();
+}
+
+function renderQuestionContext() {
+  const context = state.questionContext;
+  const visible = Boolean(context?.quote && context.threadId === state.activeThread?.thread?.id);
+  $("#question-context").hidden = !visible;
+  $("#question-context blockquote").textContent = visible ? context.quote : "";
+  $("#question-context summary").textContent = context?.label || "Selected record";
+}
+
+function renderPendingSteers() {
+  const root = $("#pending-steers");
+  const pending = [...(runtimeFor()?.pendingSteers?.values() || [])];
+  root.hidden = pending.length === 0;
+  if (!pending.length) { root.replaceChildren(); return; }
+  root.innerHTML = `<div class="pending-steers-header">${icon("message")}<span>Queued for this turn (${pending.length})</span></div>${pending.map((entry) => `<div class="pending-steer" data-pending-steer="${esc(entry.item.clientId)}"><span class="pending-steer-text" title="${esc(entry.displayText)}">${esc(entry.displayText)}</span><span class="pending-steer-state">Waiting</span></div>`).join("")}`;
+}
+
+function selectRecordContext(entry) {
+  state.questionContext = { quote: recordText(entry), pending: true, threadId: state.activeThread.thread.id, persistent: false };
+  renderQuestionContext();
+  $("#composer-input").focus();
+}
+
+window.CodexQuestionPane = {
+  capture: () => ({ threadId: state.activeThread?.thread?.id, text: $("#composer-input").value, images: state.pendingImages }),
+};
+
+window.addEventListener("message", async event => {
+  if (event.origin !== location.origin || !event.data) return;
+  const message = event.data;
+  if (await agentsView.handleMessage(event)) return;
+  if (embeddedThreadId) {
+    if (event.source !== window.parent || message.type !== "codex:configure" || message.threadId !== embeddedThreadId || message.paneToken !== embeddedPaneToken) return;
+    if (message.draft) {
+      $("#composer-input").value = message.draft.text || "";
+      state.pendingImages = message.draft.images || [];
+    }
+    if (message.argument && !$("#composer-input").value) $("#composer-input").value = message.argument;
+    renderImageAttachments();
+    resizeComposer();
+    $("#composer-input").focus();
+    return;
+  }
+  if (event.source !== $("#question-frame").contentWindow || !questionPane.threadId || message.paneToken !== questionPane.token) return;
+  if (message.type === "codex:ready" && message.threadId === questionPane.threadId) {
+    $("#question-pane-status").hidden = true;
+    $("#question-frame").hidden = false;
+    $("#question-pane-title").textContent = message.name || "";
+    if (!questionPane.configured) {
+      questionPane.configured = true;
+      event.source.postMessage({ type: "codex:configure", paneToken: questionPane.token, threadId: questionPane.threadId, draft: questionPane.drafts.get(questionPane.threadId), argument: questionPane.argument }, location.origin);
+      questionPane.argument = "";
+    }
+  } else if (message.type === "codex:open-main") {
+    if (message.draft) saveSessionDraft(message.threadId, message.draft);
+    closeQuestionPane();
+    if (message.fork) {
+      await createIndependentFork({ sourceId: state.activeThread?.thread?.id, targetId: message.threadId });
+    } else {
+      await openThread(message.threadId);
+      await refreshThreads();
+    }
+  } else if (message.type === "codex:close-pane" && message.threadId === questionPane.threadId) {
+    closeQuestionTab(message.threadId);
+    await loadBranchLinks();
+    await refreshThreads();
+  } else if (message.type === "codex:ask" && message.source?.id === questionPane.threadId) {
+    openQuestionBranch(message.source, message.entry, message.argument);
+  } else if (message.type === "codex:pane-error" && message.threadId === questionPane.threadId) {
+    $("#question-pane-status").hidden = false;
+    $("#question-pane-status").textContent = message.error;
+    const retry = document.createElement("button");
+    retry.className = "quiet-button";
+    retry.textContent = "Retry";
+    retry.onclick = () => mountQuestionThread(questionPane.threadId, questionPane.ticket, questionPane.argument);
+    $("#question-pane-status").append(retry);
+  }
+});
+
+async function loadBranchLinks() {
+  const revision = state.branchRevision;
+  try {
+    const response = await fetch("/api/branches", { cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load session branches");
+    const links = await response.json();
+    if (state.branchRevision !== revision) return;
+    state.branches = links;
+    for (const [rootId, tabs] of questionPane.tabsByRoot) {
+      questionPane.tabsByRoot.set(rootId, tabs.filter(threadId => state.branches[threadId]?.kind === "question" && questionRootId(threadId) === rootId));
+    }
+    renderThreads();
+    renderBranchBar();
+    renderQuestionTabs();
+  } catch (error) { toast(error.message, "error"); }
+}
+
+async function saveBranchLink(threadId, sourceId, entry, kind) {
+  const link = { threadId, parentId: sourceId, turnId: entry?.turnId || "", itemId: entry?.item?.id || "", kind };
+  const response = await fetch("/api/branches", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(link),
+  });
+  if (!response.ok) throw new Error(`Session ${threadId} created, but its branch relationship could not be saved. Retry to save it.`);
+  state.branches[threadId] = link;
+  state.branchRevision += 1;
+}
+
+async function forgetBranchLinks(threadId) {
+  if (!state.branches[threadId] && !Object.values(state.branches).some(link => link.parentId === threadId)) return;
+  try {
+    const response = await fetch(`/api/branches?threadId=${encodeURIComponent(threadId)}`, { method: "DELETE" });
+    if (!response.ok) throw new Error("Could not clean up the deleted session's branch links");
+    delete state.branches[threadId];
+    for (const link of Object.values(state.branches)) if (link.parentId === threadId) link.kind = "independent";
+    state.branchRevision += 1;
+    renderThreads();
+    renderBranchBar();
+  } catch (error) { toast(error.message, "error"); }
+}
+
+function branchFor(threadId) {
+  const link = state.branches[threadId];
+  return link?.kind === "question" ? link : null;
+}
+
+async function recoverLoadedForks() {
+  // Older Web UI versions created forks without registering them. Recover those
+  // still loaded by the daemon; never resume a thread or start a turn here.
+  let cursor;
+  const seen = new Set();
+  do {
+    const response = await api("thread/loaded/list", { limit: 100, ...(cursor ? { cursor } : {}) });
+    for (const threadId of response.data || []) {
+      if (state.branches[threadId]) continue;
+      const { thread } = await api("thread/read", { threadId, includeTurns: false });
+      agentsView.observeThread(thread);
+      if (CodexAgents.isAgent(thread)) continue;
+      if (!thread?.forkedFromId || thread.ephemeral) continue;
+      // A split may have registered its relationship while the read was pending.
+      if (!state.branches[threadId]) await saveBranchLink(threadId, thread.forkedFromId, null, "independent");
+    }
+    cursor = response.nextCursor;
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+  } while (cursor);
+  await refreshThreads();
+}
+
+async function readRegisteredThreads(params, listed = []) {
+  const known = new Set(listed.map(thread => thread.id));
+  const links = Object.values(state.branches).filter(link => !known.has(link.threadId));
+  const rows = [];
+  // Bound metadata reads so a large branch collection doesn't flood the daemon.
+  for (let offset = 0; offset < links.length; offset += 6) {
+    const results = await Promise.allSettled(links.slice(offset, offset + 6).map(link =>
+      api("thread/read", { threadId: link.threadId, includeTurns: false })));
+    for (const result of results) {
+      if (result.status !== "fulfilled" || !result.value?.thread) continue;
+      const thread = result.value.thread;
+      if (!state.branches[thread.id] || thread.ephemeral) continue;
+      // Local app-server exposes archive membership through the rollout path,
+      // not a Thread.archived field. Read it afresh to honor changes made by CLI.
+      const archived = String(thread.path || "").split(/[\\/]/).includes("archived_sessions");
+      if (archived !== Boolean(params.archived)) continue;
+      if (params.cwd && normalizeProjectPath(thread.cwd) !== normalizeProjectPath(params.cwd)) continue;
+      const label = `${thread.name || ""} ${thread.preview || ""} ${thread.cwd || ""}`.toLowerCase();
+      if (params.searchTerm && !label.includes(params.searchTerm.toLowerCase())) continue;
+      rows.push(thread);
+    }
+  }
+  return rows;
+}
+
+function orderedSessions(threads) {
+  const ids = new Set(threads.map(thread => thread.id));
+  const result = [], visited = new Set();
+  function visit(thread, depth) {
+    if (visited.has(thread.id)) return;
+    visited.add(thread.id);
+    result.push({ ...thread, branchDepth: depth });
+    for (const child of threads) if (branchFor(child.id)?.parentId === thread.id) visit(child, depth + 1);
+  }
+  for (const thread of threads) if (!ids.has(branchFor(thread.id)?.parentId)) visit(thread, 0);
+  for (const thread of threads) visit(thread, 0);
+  return result;
+}
+
+function renderBranchBar() {
+  const bar = $("#branch-bar");
+  const id = state.activeThread?.thread?.id;
+  const link = branchFor(id);
+  const children = Object.values(state.branches).filter(branch => branch.kind === "question" && branch.parentId === id);
+  bar.hidden = !id || (!link && !children.length);
+  bar.innerHTML = `${link ? `<button class="quiet-button" data-thread-id="${esc(link.parentId)}" title="Return to parent session">${icon("chevron-left")}<span>Parent session</span></button><span>Question branch</span>` : ""}${children.length ? `<button class="quiet-button" id="show-branches">${icon("fork")}<span>Branches (${children.length})</span></button>` : ""}`;
+}
+
+async function showBranches() {
+  const sourceId = state.activeThread?.thread?.id;
+  const links = Object.values(state.branches).filter(link => link.kind === "question" && link.parentId === sourceId);
+  const results = await Promise.allSettled(links.map(link => api("thread/read", { threadId: link.threadId, includeTurns: false })));
+  if (state.activeThread?.thread?.id !== sourceId) return;
+  showDialog(`<div class="dialog-heading"><h2>Session branches</h2></div><div class="action-menu">${links.map((link, index) => {
+    const result = results[index];
+    if (result.status !== "fulfilled" || !result.value?.thread) return "";
+    const thread = result.value.thread;
+    return `<button data-thread-id="${esc(link.threadId)}"><span>${esc(thread.name || thread.preview || "Question branch")}</span><small>Question</small></button>`;
+  }).join("") || '<p class="muted">No available branches</p>'}</div><div class="dialog-actions"><button class="quiet-button" data-close-dialog>Close</button></div>`);
+}
+
+function recordText(entry) {
+  const item = entry?.item;
+  if (!item) return "";
+  if (item.type === "userMessage") return (item.content || []).filter(part => part.type === "text").map(part => part.text).join("\n");
+  return item.text || item.command || (item.summary || []).join("\n") || JSON.stringify(item, null, 2);
+}
+
+function userMessageIndexText(item) {
+  const text = (item.content || []).filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
+  if (text) return text;
+  const images = (item.content || []).filter((part) => ["image", "inputImage"].includes(part.type)).length;
+  return images ? `${images} image attachment${images === 1 ? "" : "s"}` : "User message";
+}
+
+function addUserMessageIndexEntry(index, turnId, item, order, steer) {
+  const id = item.clientId || item.id;
+  if (!id) return;
+  const existing = index.byId.get(id);
+  const entry = { id, turnId, item, text: userMessageIndexText(item), order, steer };
+  if (existing) Object.assign(existing, entry);
+  else {
+    index.byId.set(id, entry);
+    index.messages.push(entry);
+  }
+}
+
+function renderUserMessageIndex() {
+  const index = state.messageIndex;
+  const root = $("#user-message-index-list");
+  const status = $("#user-message-index-status");
+  if (!index || !root || !status) return;
+  const query = ($("#user-message-index-search")?.value || "").trim().toLowerCase();
+  const messages = [...index.messages]
+    .sort((left, right) => left.order - right.order)
+    .filter((entry) => !query || entry.text.toLowerCase().includes(query));
+  status.textContent = index.error
+    ? index.error
+    : index.navigating
+      ? "Loading message location"
+      : index.complete
+        ? `${index.messages.length} user messages`
+        : `Scanning history · ${index.messages.length} found`;
+  status.dataset.state = index.error ? "error" : index.complete ? "complete" : "loading";
+  root.innerHTML = messages.length
+    ? messages.map((entry, position) => `<button type="button" class="user-message-index-item" data-user-message-id="${esc(entry.id)}" ${index.navigating ? "disabled" : ""}><span class="user-message-index-number">${position + 1}</span><span class="user-message-index-copy"><strong>${entry.steer ? "Added during turn" : "You"}</strong><span>${esc(shorten(entry.text.replace(/\s+/g, " "), 180))}</span><small>${esc(entry.turnId)}</small></span></button>`).join("")
+    : `<div class="user-message-index-empty">${index.complete ? "No user messages" : "Scanning messages…"}</div>`;
+}
+
+async function scanUserMessageIndex(index) {
+  let cursor = null;
+  let order = 0;
+  let reviewMode = false;
+  const userMessagesByTurn = new Map();
+  const seenCursors = new Set();
+  try {
+    do {
+      const response = await api("thread/items/list", {
+        threadId: index.threadId,
+        limit: 100,
+        sortDirection: "asc",
+        ...(cursor ? { cursor } : {}),
+      });
+      if (state.messageIndex !== index || index.cancelled || state.activeThread?.thread?.id !== index.threadId) return;
+      for (const row of response.data || []) {
+        const item = row.item;
+        if (item.type === "enteredReviewMode") { reviewMode = true; continue; }
+        if (item.type === "exitedReviewMode") { reviewMode = false; continue; }
+        if (item.type !== "userMessage" || reviewMode) continue;
+        const count = userMessagesByTurn.get(row.turnId) || 0;
+        addUserMessageIndexEntry(index, row.turnId, item, order++, count > 0);
+        userMessagesByTurn.set(row.turnId, count + 1);
+      }
+      index.pages += 1;
+      renderUserMessageIndex();
+      const nextCursor = response.nextCursor || null;
+      if (nextCursor && seenCursors.has(nextCursor)) throw new Error("App-server returned a repeated message cursor");
+      if (nextCursor) seenCursors.add(nextCursor);
+      cursor = nextCursor;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    } while (cursor);
+    if (state.messageIndex === index && !index.cancelled) {
+      index.complete = true;
+      renderUserMessageIndex();
+    }
+  } catch (error) {
+    if (state.messageIndex === index && !index.cancelled) {
+      index.error = `Could not finish scanning: ${error.message}`;
+      renderUserMessageIndex();
+    }
+  }
+}
+
+function appendLiveUserMessageToIndex(threadId, turnId, item) {
+  const index = state.messageIndex;
+  if (!index || index.cancelled || index.threadId !== threadId || item.type !== "userMessage") return;
+  const resolvedTurnId = turnId || runtimeFor(threadId)?.turnId;
+  const count = index.messages.filter((entry) => entry.turnId === resolvedTurnId).length;
+  addUserMessageIndexEntry(index, resolvedTurnId, item, Number.MAX_SAFE_INTEGER - 1, count > 0);
+  renderUserMessageIndex();
+}
+
+async function waitForIndexedMessage(entry, index, timeoutMs = 20000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (index.cancelled || state.messageIndex !== index || state.activeThread?.thread?.id !== index.threadId) return null;
+    const found = state.items.find((candidate) => candidate.turnId === entry.turnId && (candidate.item.clientId || candidate.item.id) === entry.id);
+    if (found) return found;
+    const status = runtimeFor()?.turnHydration.get(entry.turnId);
+    if (status === "failed") break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+async function navigateToIndexedUserMessage(entry) {
+  const index = state.messageIndex;
+  if (!index || index.navigating || index.threadId !== state.activeThread?.thread?.id) return;
+  index.navigating = true;
+  index.navigationText = "Loading message location";
+  renderUserMessageIndex();
+  try {
+    const stillActive = () => state.messageIndex === index && !index.cancelled
+      && state.activeThread?.thread?.id === index.threadId;
+    const seenCursors = new Set();
+    while (!state.items.some((candidate) => candidate.turnId === entry.turnId) && state.threadTurnsCursor) {
+      const cursor = state.threadTurnsCursor;
+      if (seenCursors.has(cursor)) throw new Error("History pagination repeated before reaching this message");
+      seenCursors.add(cursor);
+      const result = await loadOlderTurns();
+      if (!stillActive()) return;
+      if (result?.error) throw result.error;
+      if (result?.superseded || state.activeThread?.thread?.id !== index.threadId) throw new Error("Session changed while loading this message");
+      if (!result?.loaded && state.threadTurnsCursor === cursor) throw new Error("History loading stopped before reaching this message");
+    }
+    let target = state.items.find((candidate) => candidate.turnId === entry.turnId && (candidate.item.clientId || candidate.item.id) === entry.id);
+    if (!target) {
+      const runtime = runtimeFor();
+      if (workPlaceholder(index.threadId, entry.turnId) && runtime.turnHydration.get(entry.turnId) === "full") runtime.turnHydration.set(entry.turnId, "idle");
+      requestTurnHydration(entry.turnId, 120);
+      target = await waitForIndexedMessage(entry, index);
+    }
+    if (!stillActive()) return;
+    if (!target) throw new Error("This message could not be loaded into the transcript");
+    const key = target.item.clientId || target.item.id;
+    renderConversation(true);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (!stillActive()) return;
+    const node = document.querySelector(`[data-entry="${CSS.escape(key)}"]`);
+    if (!node) throw new Error("The message loaded but could not be rendered");
+    const work = node.closest(".chat-work");
+    if (work) { work.open = true; work.dataset.manualOpen = "true"; }
+    closeDialog();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (state.activeThread?.thread?.id !== index.threadId || state.messageIndex !== index) return;
+    transcript.jumpToRecord(key);
+    node.classList.add("message-jump-highlight");
+    window.setTimeout(() => node.classList.remove("message-jump-highlight"), 1800);
+  } catch (error) {
+    if (index.cancelled || state.messageIndex !== index || state.activeThread?.thread?.id !== index.threadId) return;
+    index.error = error.message;
+    index.navigating = false;
+    renderUserMessageIndex();
+  }
+}
+
+function openUserMessageIndex() {
+  const threadId = state.activeThread?.thread?.id;
+  if (!threadId) { toast("Select a session first", "error"); return; }
+  const index = {
+    threadId,
+    generation: ++state.messageIndexGeneration,
+    messages: [],
+    byId: new Map(),
+    pages: 0,
+    complete: false,
+    cancelled: false,
+    navigating: false,
+    error: "",
+  };
+  state.messageIndex = index;
+  let seedOrder = Number.MAX_SAFE_INTEGER / 2;
+  const userMessagesByTurn = new Map();
+  for (const entry of state.items.filter((entry) => entry.item.type === "userMessage")) {
+    const count = userMessagesByTurn.get(entry.turnId) || 0;
+    addUserMessageIndexEntry(index, entry.turnId, entry.item, seedOrder++, entry.steer || count > 0);
+    userMessagesByTurn.set(entry.turnId, count + 1);
+  }
+  showDialog(`<div class="dialog-heading"><div><span class="eyebrow">SESSION INDEX</span><h2>User messages</h2></div><button type="button" class="icon-button" data-close-dialog title="Close" aria-label="Close user messages">${icon("close")}</button></div><input id="user-message-index-search" class="dialog-input" type="search" placeholder="Search user messages" aria-label="Search user messages" /><div id="user-message-index-status" class="user-message-index-status" role="status"></div><div id="user-message-index-list" class="user-message-index-list"></div>`);
+  const dialog = $(".modal-dialog");
+  dialog.classList.add("user-message-index-dialog");
+  dialog.addEventListener("close", () => { index.cancelled = true; }, { once: true });
+  $("#user-message-index-search").addEventListener("input", renderUserMessageIndex);
+  $("#user-message-index-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-user-message-id]");
+    const entry = index.byId.get(button?.dataset.userMessageId);
+    if (entry) navigateToIndexedUserMessage(entry);
+  });
+  renderUserMessageIndex();
+  scanUserMessageIndex(index);
+}
+
+function formatTokenCount(value) {
+  if (value == null) return "Unavailable";
+  const number = Number(value);
+  return Number.isFinite(number) ? new Intl.NumberFormat().format(number) : "Unavailable";
+}
+
+function formatTotalTokenUsage(usage) {
+  const total = formatTokenCount(usage?.total?.totalTokens);
+  if (usage?.last?.totalTokens == null || usage?.modelContextWindow == null) return total;
+  const used = Number(usage.last.totalTokens);
+  const windowSize = Number(usage.modelContextWindow);
+  if (!Number.isFinite(used) || used < 0 || !Number.isFinite(windowSize) || windowSize <= 0) return total;
+  const percent = Math.round(Math.min(1, used / windowSize) * 1000) / 10;
+  return `${total} (${percent}% context used)`;
+}
+
+async function refreshSavedTokenUsage(thread, requestId = state.threadOpenRequestId, expectedUsage = undefined) {
+  const runtime = state.runtimes.get(thread.id);
+  if (!runtime || !thread.path) return;
+  const usageBeforeRead = expectedUsage === undefined ? runtime.tokenUsage : expectedUsage;
+  if (runtime.tokenUsage !== usageBeforeRead) return;
+  try {
+    const query = new URLSearchParams({ threadId: thread.id, path: thread.path });
+    const response = await fetch(`/api/session-usage?${query}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const saved = await response.json();
+    if (saved.tokenUsage && requestId === state.threadOpenRequestId
+      && state.activeThread?.thread?.id === thread.id
+      && state.runtimes.get(thread.id) === runtime && runtime.tokenUsage === usageBeforeRead
+      && !(runtime.tokenUsageSource === "live"
+        && saved.tokenUsage.total?.totalTokens < runtime.tokenUsage?.total?.totalTokens)) {
+      runtime.tokenUsage = saved.tokenUsage;
+      runtime.tokenUsageSource = "saved";
+      renderSessionStatus();
+    }
+  } catch (error) {
+    console.warn("Saved Session usage could not be loaded", error);
+  }
+}
+
+function renderSessionStatus() {
+  const data = state.activeThread;
+  const thread = data?.thread;
+  const root = $(".session-status-dialog .session-status-grid");
+  if (!thread || !root || root.dataset.threadId !== thread.id) return;
+  const runtime = runtimeFor(thread.id);
+  const usage = runtime.tokenUsage;
+  const sandbox = data.sandbox?.type || data.sandbox?.mode || (typeof data.sandbox === "string" ? data.sandbox : "Server default");
+  const rows = [
+    ["Session", thread.name || thread.preview || "Untitled session"],
+    ["Session ID", thread.id],
+    ["Working directory", data.cwd || thread.cwd || "Unavailable"],
+    ["Model", data.model || thread.model || "Server default"],
+    ["Reasoning", data.reasoningEffort || thread.reasoningEffort || "Default"],
+    ["Provider", data.modelProvider || thread.modelProvider || "Unavailable"],
+    ["Approval", policyLabel(data.approvalPolicy || state.approvalPolicy)],
+    ["Sandbox", sandbox],
+    ["Run state", runtime.running ? "Working" : "Ready"],
+    ["Loaded turns", String(runtime.turns.size)],
+    ["Total tokens", formatTotalTokenUsage(usage)],
+    ["Input tokens", formatTokenCount(usage?.total?.inputTokens)],
+    ["Output tokens", formatTokenCount(usage?.total?.outputTokens)],
+    ["Context window", formatTokenCount(usage?.modelContextWindow)],
+    ["Last request tokens", formatTokenCount(usage?.last?.totalTokens)],
+  ];
+  root.innerHTML = rows.map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("");
+}
+
+function showSessionStatus() {
+  const thread = state.activeThread?.thread;
+  if (!thread) { toast("Select a session first", "error"); return; }
+  showDialog(`<div class="dialog-heading"><div><span class="eyebrow">SESSION</span><h2>Status</h2></div><button type="button" class="icon-button" data-close-dialog title="Close" aria-label="Close status">${icon("close")}</button></div><div class="session-status-grid" data-thread-id="${esc(thread.id)}"></div><div class="dialog-actions"><button class="quiet-button" data-close-dialog>Close</button></div>`);
+  $(".modal-dialog").classList.add("session-status-dialog");
+  renderSessionStatus();
+  if (!runtimeFor(thread.id)?.tokenUsage) void refreshSavedTokenUsage(thread);
+}
+
+function latestRecord(userOnly = false) {
+  return [...state.items].reverse().find(entry => entry.turnId && !entry.pending && !entry.failed &&
+    (userOnly ? entry.item.type === "userMessage" : entry.item.type === "agentMessage"));
+}
+
+function renderForkOperation() {
+  const root = $("#fork-operation");
+  const operation = state.forkOperation;
+  root.hidden = !operation;
+  if (!operation) return;
+  const busy = state.historyBusy.has(operation.sourceId);
+  root.innerHTML = `${busy ? '<span class="run-spinner" aria-hidden="true"></span>' : icon(operation.error ? "alert" : "fork")}<div><strong>${esc(operation.phase)}</strong>${operation.error ? `<span role="alert">${esc(operation.error)}</span>` : ""}</div>${!busy ? `<button class="quiet-button" data-fork-retry>${operation.targetId ? "Open fork" : "Retry"}</button><button class="icon-button" data-fork-dismiss title="Dismiss" aria-label="Dismiss fork status">${icon("close")}</button>` : ""}`;
+}
+
+async function createIndependentFork(operation) {
+  if (state.historyBusy.has(operation.sourceId)) return;
+  state.forkOperation = operation;
+  state.historyBusy.add(operation.sourceId);
+  operation.error = "";
+  operation.phase = operation.targetId ? "Opening fork..." : "Forking session...";
+  const ticket = state.threadOpenRequestId;
+  const sourceId = state.activeThread?.thread?.id;
+  renderHeader();
+  const waitTimer = setTimeout(() => {
+    if (state.forkOperation !== operation) return;
+    operation.phase = operation.targetId ? "Waiting for fork to open..." : "Waiting for app-server to create the fork...";
+    renderForkOperation();
+  }, 10000);
+  try {
+    if (!operation.targetId) {
+      const result = await api("thread/fork", { threadId: operation.sourceId, excludeTurns: true, deferGoalContinuation: true });
+      operation.targetId = result.thread.id;
+      upsertThread(result.thread);
+      operation.phase = "Opening fork...";
+      renderForkOperation();
+      // Naming is optional; a successful fork must remain usable when renaming fails.
+      if (operation.name) {
+        try { await api("thread/name/set", { threadId: operation.targetId, name: operation.name }); }
+        catch (error) { toast(`Fork created, but its name could not be saved: ${error.message}`, "error"); }
+      }
+    }
+    if (!state.branches[operation.targetId]) await saveBranchLink(operation.targetId, operation.sourceId, null, "independent");
+    if (sourceId === state.activeThread?.thread?.id && ticket === state.threadOpenRequestId) {
+      const opened = await openThread(operation.targetId);
+      if (!opened || (!embeddedThreadId && state.activeThread?.thread?.id !== operation.targetId)) throw new Error("The fork was created, but could not be opened. Use Open fork to retry without creating another session.");
+      if (state.forkOperation === operation) state.forkOperation = null;
+      if (!embeddedThreadId) toast("已切换到独立会话");
+    } else operation.phase = "Fork created";
+    await refreshThreads();
+  } catch (error) {
+    operation.phase = operation.targetId ? "Fork created; opening failed" : "Fork failed";
+    operation.error = error.message;
+  } finally {
+    clearTimeout(waitTimer);
+    state.historyBusy.delete(operation.sourceId);
+    renderHeader();
+  }
+}
+
+function historyAction(operation, entry = null, argument = "") {
+  const source = state.activeThread?.thread;
+  if (!source) { toast("Select a session first", "error"); return; }
+  if (state.activeThreadArchived) { toast("Unarchive this session first", "error"); return; }
+  const sourceId = source.id;
+  const runtime = runtimeFor(sourceId);
+  if ((!["ask", "context"].includes(operation) && (runtime.running || runtime.sending || runtime.inflight)) || state.historyBusy.has(sourceId)) {
+    toast("Wait for the current operation to finish, or stop the turn first", "error"); return;
+  }
+  if (operation !== "fork" && !entry) { toast("No completed record selected", "error"); return; }
+  if (entry && (!entry.turnId || entry.pending || entry.failed || entry.live || runtime.turns.get(entry.turnId)?.status === "inProgress")) {
+    toast("This record is not ready yet", "error"); return;
+  }
+  if (operation === "context") { selectRecordContext(entry); return; }
+  if (operation === "ask") { openQuestionBranch(source, entry, argument); return; }
+  if (operation === "fork") {
+    closeDialog();
+    createIndependentFork({ sourceId, name: argument || `Fork of ${source.name || "session"}`, targetId: null });
+    return;
+  }
+  const quote = recordText(entry);
+  const draft = recordText(state.items.find(row => row.turnId === entry.turnId && row.item.type === "userMessage"));
+  const ticket = state.threadOpenRequestId;
+  showDialog(`<div class="dialog-heading"><h2>Rewind to this turn</h2></div><form id="history-form">
+    ${entry ? `<blockquote class="history-quote">${esc(quote.slice(0, 4000))}</blockquote>` : ""}
+    <p class="history-scope">This turn and all later turns will be removed from this session. The selected prompt will return to the composer. Workspace files will not be reverted.</p>
+    <div class="dialog-error" id="history-error" role="alert"></div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button class="approval-primary" type="submit">Rewind</button></div></form>`, async form => {
+    const button = form.querySelector('[type="submit"]');
+    if (state.historyBusy.has(sourceId)) return;
+    if (runtime.running || runtime.sending || runtime.inflight) { $("#history-error").textContent = "Stop the current turn first."; return; }
+    state.historyBusy.add(sourceId);
+    button.disabled = true;
+    button.textContent = "Working...";
+    renderHeader();
+    try {
+      await api("thread/revert", { threadId: sourceId, beforeTurnId: entry.turnId });
+      state.runtimes.delete(sourceId);
+      // A completed background request must not navigate away from a newer selection.
+      if (state.activeThread?.thread?.id === sourceId && state.threadOpenRequestId === ticket) {
+        await openThread(sourceId);
+        if (state.activeThread?.thread?.id === sourceId && !$("#composer-input").value) {
+          $("#composer-input").value = draft;
+          resizeComposer();
+        }
+      } else toast("History rewound");
+      await refreshThreads();
+    } catch (error) {
+      if (form.isConnected) form.querySelector("#history-error").textContent = error.message;
+      else toast(error.message, "error");
+    } finally {
+      state.historyBusy.delete(sourceId);
+      button.disabled = false;
+      button.textContent = "Rewind";
+      renderHeader();
+    }
+  });
+}
+
+function renderBackendNotice() {
+  const notice = $("#backend-notice");
+  const needsLogin = state.connected && state.accountKnown && !state.account && state.requiresOpenaiAuth;
+  notice.hidden = state.connected && !needsLogin;
+  notice.innerHTML = state.connected
+    ? `<span>Sign in to use Codex.</span><button type="button" class="quiet-button" id="notice-sign-in">Sign in</button>`
+    : `<span><strong>App-server unavailable</strong> Start your Codex daemon, for example with <code>codex app-server daemon start</code>. This page reconnects automatically.</span><button type="button" class="quiet-button" id="notice-reconnect">Retry</button>`;
+  $("#notice-sign-in")?.addEventListener("click", openAccountDialog);
+  $("#notice-reconnect")?.addEventListener("click", () => {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    state.socket?.close();
+    reconnect();
+  });
+}
+
+function renderAccount() {
+  const account = state.account;
+  $("#account-name").textContent = account?.email || (account?.type === "apiKey" ? "API key" : account ? "Codex account" : state.accountKnown ? "Sign in" : "Codex account");
+  $("#account-plan").textContent = !state.connected ? "App-server disconnected"
+    : state.accountError ? "Account unavailable"
+    : account?.planType || (account?.type === "apiKey" ? "API key authentication" : account?.type || (state.requiresOpenaiAuth === false ? "Provider authentication" : "Not signed in"));
+}
+
+async function loadAccount() {
+  const version = ++state.accountReadVersion;
+  try {
+    const response = await api("account/read", {});
+    if (version !== state.accountReadVersion || !state.connected) return;
+    state.account = response?.account || null;
+    state.accountKnown = true;
+    state.accountError = "";
+    state.requiresOpenaiAuth = response?.requiresOpenaiAuth ?? null;
+    if (state.account && state.login && !state.loginBusy && JSON.stringify(state.account) !== state.login.accountBefore) {
+      state.login = null;
+      state.loginNotice = "Signed in.";
+    }
+  } catch (error) {
+    if (version !== state.accountReadVersion) return;
+    state.accountError = error.message;
+  }
+  renderAccount();
+  renderBackendNotice();
+  renderLoginDialog();
+}
+
+async function loadLoginRequirements() {
+  const rpc = state.rpc;
+  try {
+    const response = await api("configRequirements/read", {});
+    if (rpc !== state.rpc) return;
+    state.allowedLoginMethods = response?.requirements?.allowed_login_methods ?? null;
+  } catch {
+    if (rpc === state.rpc) state.allowedLoginMethods = null;
+  }
+  renderLoginDialog();
+}
+
+function openAccountDialog() {
+  showDialog(`<div class="dialog-heading"><h2>Account</h2></div><div id="login-panel"></div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Close</button></div>`);
+  $("#login-panel").closest("dialog").classList.add("account-dialog");
+  renderLoginDialog();
+  if (state.connected) loadAccount();
+}
+
+function renderLoginDialog() {
+  const panel = $("#login-panel");
+  if (!panel) return;
+  const disabled = !state.connected || state.loginBusy;
+  const allowed = method => !Array.isArray(state.allowedLoginMethods) || state.allowedLoginMethods.includes(method);
+  const login = state.login;
+  const account = state.account;
+  const previousKey = panel.querySelector("#login-api-key")?.value || "";
+  panel.innerHTML = `<p class="auth-note">This account is shared with CLI and Web clients using this app-server. Signing in or out affects them too.</p>
+    ${!state.connected ? `<p class="auth-note">Connect to an app-server before signing in. Start your daemon in a terminal; this page will reconnect automatically.</p>` : ""}
+    ${account ? `<div class="auth-current"><strong>${esc(account.email || (account.type === "apiKey" ? "API key" : "Codex account"))}</strong><span>${esc(account.planType || account.type)}</span></div>` : `<p class="auth-note">${state.requiresOpenaiAuth === false ? "Your configured provider does not require OpenAI sign-in. Its credentials remain managed by the app-server configuration." : "Choose a sign-in method."}</p>`}
+    <div class="auth-methods">
+      <button type="button" class="quiet-button" id="login-chatgpt" ${disabled || login || !allowed("chatgpt") ? "disabled" : ""}>Continue with ChatGPT</button>
+      <button type="button" class="quiet-button" id="login-device" ${disabled || login || !allowed("chatgpt") ? "disabled" : ""}>Use a device code</button>
+    </div>
+    <form id="login-key-form"><label class="field-label" for="login-api-key">OPENAI API KEY</label><div class="auth-key-row"><input id="login-api-key" class="dialog-input" type="password" autocomplete="off" spellcheck="false" placeholder="Enter API key" aria-label="API key" ${disabled || login || !allowed("api") ? "disabled" : ""} /><button type="submit" class="quiet-button" ${disabled || login || !allowed("api") ? "disabled" : ""}>Save key</button></div></form>
+    ${Array.isArray(state.allowedLoginMethods) ? `<p class="auth-note">Available sign-in methods are controlled by the app-server policy.</p>` : ""}
+    ${login ? `<div class="auth-pending"><strong>Waiting for sign-in</strong>${login.userCode ? `<p>Enter this code on the verification page:</p><code class="auth-device-code">${esc(login.userCode)}</code>` : ""}<a id="login-auth-link" href="${esc(login.url)}" target="_blank" rel="noopener noreferrer">${login.userCode ? "Open verification page" : "Open ChatGPT sign-in"}</a><button type="button" class="quiet-button" id="login-cancel" ${disabled ? "disabled" : ""}>Cancel sign-in</button></div>` : ""}
+    <div class="auth-status" role="status">${esc(state.loginBusy ? "Please wait…" : state.loginNotice)}</div>
+    <div class="dialog-error" role="alert">${esc(state.loginError || state.accountError)}</div>
+    <div class="auth-footer"><button type="button" class="quiet-button" id="login-refresh" ${disabled ? "disabled" : ""}>Refresh account</button>${account ? `<button type="button" class="quiet-button" id="login-logout" ${disabled || login ? "disabled" : ""}>Sign out</button>` : ""}</div>`;
+  if (!disabled && !login) panel.querySelector("#login-api-key").value = previousKey;
+  panel.querySelector("#login-chatgpt").addEventListener("click", () => startAccountLogin({ type: "chatgpt" }));
+  panel.querySelector("#login-device").addEventListener("click", () => startAccountLogin({ type: "chatgptDeviceCode" }));
+  panel.querySelector("#login-key-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const input = panel.querySelector("#login-api-key");
+    const apiKey = input.value.trim();
+    input.value = "";
+    if (apiKey) startAccountLogin({ type: "apiKey", apiKey });
+    else { state.loginError = "Enter an API key."; renderLoginDialog(); }
+  });
+  panel.querySelector("#login-cancel")?.addEventListener("click", cancelAccountLogin);
+  panel.querySelector("#login-refresh").addEventListener("click", loadAccount);
+  panel.querySelector("#login-logout")?.addEventListener("click", () => {
+    showDialog(`<div class="dialog-heading"><h2>Sign out?</h2></div><p class="auth-note">This signs out the shared app-server, including connected CLI and Web clients.</p><form><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button type="submit" class="quiet-button">Sign out</button></div></form>`, async () => {
+      closeDialog();
+      openAccountDialog();
+      state.loginBusy = true;
+      state.loginError = "";
+      state.loginNotice = "";
+      renderLoginDialog();
+      try { await api("account/logout", null); await loadAccount(); state.loginNotice = "Signed out."; }
+      catch (error) { state.loginError = error.message; }
+      finally { state.loginBusy = false; renderLoginDialog(); }
+    });
+  });
+}
+
+async function startAccountLogin(params) {
+  if (!state.connected || state.loginBusy || state.login) return;
+  state.loginBusy = true;
+  state.loginError = "";
+  state.loginNotice = "";
+  state.loginCompletions.clear();
+  renderLoginDialog();
+  try {
+    const response = await api("account/login/start", params);
+    if (response.type === "apiKey") {
+      state.loginNotice = "API key saved.";
+      await loadAccount();
+      loadModels();
+    } else if (["chatgpt", "chatgptDeviceCode"].includes(response.type)) {
+      const url = new URL(response.authUrl || response.verificationUrl);
+      if (!["http:", "https:"].includes(url.protocol)) throw new Error("Invalid sign-in URL from app-server.");
+      state.login = { id: response.loginId, url: url.href, userCode: response.userCode || "", accountBefore: JSON.stringify(state.account) };
+      const completion = state.loginCompletions.get(response.loginId);
+      if (completion) finishAccountLogin(completion);
+    } else throw new Error("Unsupported sign-in response from app-server.");
+  } catch (error) { state.loginError = error.message; }
+  finally {
+    state.loginBusy = false;
+    renderLoginDialog();
+  }
+}
+
+async function cancelAccountLogin() {
+  if (!state.login || state.loginBusy || !state.connected) return;
+  const login = state.login;
+  state.loginBusy = true;
+  state.login = null;
+  renderLoginDialog();
+  try {
+    await api("account/login/cancel", { loginId: login.id });
+    state.loginNotice = "Sign-in canceled.";
+  } catch (error) { state.login = login; state.loginError = error.message; }
+  finally { state.loginBusy = false; renderLoginDialog(); }
+}
+
+function finishAccountLogin(params) {
+  if (!state.login || params.loginId !== state.login.id) return;
+  state.login = null;
+  state.loginError = params.success ? "" : params.error || "Sign-in failed. Try again.";
+  state.loginNotice = params.success ? "Signed in." : "";
+  renderLoginDialog();
+  loadAccount();
+  if (params.success) loadModels();
+}
+
+async function loadModels() {
+  try {
+    const response = await api("model/list", { limit: 100 });
+    state.models = response?.data || [];
+    if (state.newSessionModel && !state.models.some((model) => model.id === state.newSessionModel && !model.hidden)) {
+      state.newSessionModel = "";
+      state.newSessionEffort = "";
+      localStorage.removeItem("codex.web.newSessionModel");
+      localStorage.removeItem("codex.web.newSessionEffort");
+    }
+    renderModelOptions();
+  } catch (error) {
+    console.warn("model/list failed", error);
+  }
+}
+
+async function refreshThreads() {
+  window.clearTimeout(state.searchTimer);
+  state.searchTimer = null;
+  const queryVersion = ++state.threadsQueryVersion;
+  state.threadsLoadingMore = false;
+  const search = state.search.trim();
+  const archived = state.archived;
+  try {
+    const response = await readVisibleThreadPage({
+      limit: 60,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      archived,
+      ...(search ? { searchTerm: search } : {}),
+    }, queryVersion);
+    if (queryVersion !== state.threadsQueryVersion) return;
+    const listed = response?.data || [];
+    const registered = await readRegisteredThreads({ archived, searchTerm: search }, listed);
+    if (queryVersion !== state.threadsQueryVersion) return;
+    for (const thread of listed) agentsView.observeThread(thread);
+    state.threads = uniqueThreads([...listed, ...registered]).filter(thread => !CodexAgents.isAgent(thread));
+    state.threadsNextCursor = response?.nextCursor || null;
+    state.threadsLoadingMore = false;
+    renderThreads();
+    renderWorkspaceRecents();
+  } catch (error) {
+    if (queryVersion === state.threadsQueryVersion) toast(error.message, "error");
+  }
+}
+
+async function loadMoreThreads() {
+  if (!state.threadsNextCursor || state.threadsLoadingMore) return;
+  const queryVersion = state.threadsQueryVersion;
+  const cursor = state.threadsNextCursor;
+  const search = state.search.trim();
+  const archived = state.archived;
+  state.threadsLoadingMore = true;
+  renderThreads();
+  try {
+    const response = await readVisibleThreadPage({
+      limit: 60,
+      cursor,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      archived,
+      ...(search ? { searchTerm: search } : {}),
+    }, queryVersion);
+    if (queryVersion !== state.threadsQueryVersion || cursor !== state.threadsNextCursor) return;
+    const rows = response?.data || [];
+    for (const thread of rows) agentsView.observeThread(thread);
+    state.threads = uniqueThreads([...state.threads, ...rows]).filter(thread => !CodexAgents.isAgent(thread));
+    state.threadsNextCursor = response?.nextCursor || null;
+    renderWorkspaceRecents();
+  } catch (error) {
+    if (queryVersion === state.threadsQueryVersion) toast(error.message, "error");
+  } finally {
+    if (queryVersion === state.threadsQueryVersion) {
+      state.threadsLoadingMore = false;
+      renderThreads();
+    }
+  }
+}
+
+async function readVisibleThreadPage(params, queryVersion) {
+  const data = [];
+  let cursor = params.cursor;
+  const seen = new Set();
+  // Skip hidden-only pages, but bound each fetch so a long CLI history stays responsive.
+  for (let page = 0; page < 5; page += 1) {
+    seen.add(cursor);
+    const response = await api(params.searchTerm ? "thread/search" : "thread/list", { ...params, cursor });
+    if (queryVersion !== state.threadsQueryVersion) return null;
+    const rows = params.searchTerm
+      ? (response?.data || []).map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }))
+      : response?.data || [];
+    data.push(...rows);
+    cursor = response?.nextCursor || null;
+    if (!cursor || seen.has(cursor) || rows.some((thread) => !isProjectHidden(thread.cwd))) break;
+  }
+  return { data, nextCursor: cursor };
+}
+
+function uniqueThreads(threads) {
+  const byId = new Map();
+  for (const thread of threads) {
+    if (!thread?.id) continue;
+    const current = byId.get(thread.id);
+    if (!current || Number(thread.updatedAt || 0) > Number(current.updatedAt || 0)) {
+      byId.set(thread.id, thread);
+    }
+  }
+  return [...byId.values()].sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
+}
+
+function renderThreads() {
+  const list = $("#thread-list");
+  const hiddenCount = state.hiddenProjects.size;
+  $("#hidden-projects-count").textContent = hiddenCount;
+  $("#hidden-projects-count").hidden = !hiddenCount;
+  $("#hidden-projects").title = `Hidden projects (${hiddenCount})`;
+  $("#thread-section-label").textContent = state.archived ? "ARCHIVED PROJECTS" : "PROJECTS";
+  $("#archive-view-toggle").title = state.archived ? "Show active projects" : "Show archived projects";
+  $("#archive-view-toggle").setAttribute("aria-label", state.archived ? "Show active projects" : "Show archived projects");
+  list.setAttribute("aria-label", state.archived ? "Archived projects and sessions" : "Projects and sessions");
+  const visible = state.threads.filter((thread) => {
+    if (CodexAgents.isAgent(thread)) return false;
+    if (isProjectHidden(thread.cwd)) return false;
+    const label = `${thread.name || ""} ${thread.searchSnippet || ""} ${thread.preview || ""} ${thread.cwd || ""}`.toLowerCase();
+    return label.includes(state.search.toLowerCase());
+  });
+  const loadMore = state.threadsNextCursor
+    ? `<button class="load-more-threads" id="load-more-threads" ${state.threadsLoadingMore ? "disabled" : ""}>${state.threadsLoadingMore ? "Loading…" : "Load older sessions"}</button>`
+    : "";
+  if (!visible.length) {
+    const empty = state.search ? "No matching sessions" : state.hiddenProjects.size ? "No visible projects" : state.archived ? "No archived projects" : "No projects yet";
+    list.innerHTML = `<div class="thread-list-empty">${empty}</div>${loadMore}`;
+    return;
+  }
+  const projects = new Map();
+  for (const thread of visible) {
+    const path = String(thread.cwd || "");
+    const key = path ? normalizeProjectPath(path) : "__no_project__";
+    if (!projects.has(key)) {
+      projects.set(key, {
+        key,
+        path,
+        name: path ? projectName(key) : "No working directory",
+        sessions: [],
+      });
+    }
+    projects.get(key).sessions.push(thread);
+  }
+  const activePath = state.activeThread?.cwd || state.activeThread?.thread?.cwd || "";
+  const activeProject = activePath ? normalizeProjectPath(activePath) : "__no_project__";
+  list.innerHTML = `<div class="project-list">${[...projects.values()].map((project) => {
+    const collapsed = state.collapsedProjects.has(project.key);
+    const active = project.key === activeProject ? " active" : "";
+    const sessions = collapsed ? "" : `<div class="project-sessions">${orderedSessions(project.sessions).map((thread) => {
+      const selected = thread.id === state.activeThread?.thread?.id ? " selected" : thread.id === questionPane.threadId ? " pane-selected" : "";
+      const name = thread.name || thread.preview || "Untitled session";
+      const updated = relativeTime(thread.updatedAt);
+      const detail = state.search && thread.searchSnippet
+        ? thread.searchSnippet
+        : thread.name && thread.preview ? thread.preview : "";
+      const branch = branchFor(thread.id);
+      const metadata = branch ? `Question branch · ${updated}` : detail ? `${updated} · ${shorten(detail, 42)}` : updated;
+      return `<button class="thread-row${selected}${thread.branchDepth ? " branch-row" : ""}" style="--branch-depth:${Math.min(thread.branchDepth, 4)}" data-thread-id="${esc(thread.id)}" title="${esc(project.path)}">
+        <span class="thread-row-icon${thread.status?.type === "active" ? " running" : ""}">${icon(branch ? "fork" : "message")}</span>
+        <span class="thread-row-copy"><strong>${esc(shorten(name, 48))}</strong><small>${esc(metadata)}</small></span>
+      </button>`;
+    }).join("")}</div>`;
+    const projectActions = project.path
+      ? `<button type="button" class="project-new-session" data-new-session-path="${esc(project.path)}" title="New session in ${esc(project.name)}" aria-label="New session in ${esc(project.name)}">${icon("plus")}</button>`
+      : "";
+    const deleteProject = project.path
+      ? `<button type="button" class="project-delete" data-delete-project="${esc(project.path)}" data-project-name="${esc(project.name)}" title="Select sessions to delete in ${esc(project.name)}" aria-label="Select sessions to delete in ${esc(project.name)}">${icon("trash")}</button>`
+      : "";
+    const hideProject = project.path
+      ? `<button type="button" class="project-hide" data-hide-project="${esc(project.key)}" title="Hide project ${esc(project.name)}" aria-label="Hide project ${esc(project.name)}">${icon("eye-off")}</button>`
+      : "";
+    return `<section class="project-group${active}" aria-label="Project ${esc(project.name)}">
+      <div class="project-heading">
+        <button type="button" class="project-toggle" data-project-toggle="${esc(project.key)}" aria-expanded="${!collapsed}">
+          <span class="project-chevron" aria-hidden="true">${icon("chevron-right")}</span><span class="project-icon" aria-hidden="true">${icon("folder")}</span>
+          <span class="project-copy"><strong>${esc(project.name)}</strong><small title="${esc(project.path)}">${esc(project.path || "Working directory unavailable")}</small></span>
+        </button><div class="project-actions">${projectActions}${hideProject}${deleteProject}</div>
+      </div>${sessions}
+    </section>`;
+  }).join("")}</div>${loadMore}`;
+}
+
+function normalizeProjectPath(path) {
+  const value = String(path || "").trim();
+  const trimmed = value.replace(/[\\/]+$/, "");
+  if (!trimmed) return value.startsWith("/") || value.startsWith("\\") ? value[0] : value;
+  return trimmed;
+}
+
+function projectName(path) {
+  const parts = String(path).split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || path;
+}
+
+function isProjectHidden(path) {
+  return Boolean(path && state.hiddenProjects.has(normalizeProjectPath(path)));
+}
+
+function setProjectHidden(path, hidden) {
+  const key = normalizeProjectPath(path);
+  const next = readHiddenProjects();
+  if (hidden) next.add(key);
+  else next.delete(key);
+  try {
+    localStorage.setItem("codex.web.hiddenProjects", JSON.stringify([...next]));
+  } catch {
+    toast("Could not save hidden projects in this browser", "error");
+    return false;
+  }
+  state.hiddenProjects = next;
+  renderThreads();
+  renderWorkspaceRecents();
+  renderHiddenProjects();
+  return true;
+}
+
+function openHiddenProjects() {
+  showDialog(`<div class="dialog-heading"><h2>Hidden projects</h2><button type="button" class="icon-button" data-close-dialog aria-label="Close hidden projects" title="Close">${icon("close")}</button></div><input class="dialog-input" id="hidden-project-search" type="search" placeholder="Search directories" aria-label="Search hidden projects" /><div id="hidden-project-list" class="hidden-project-list"></div>`);
+  $("#hidden-project-search").addEventListener("input", renderHiddenProjects);
+  renderHiddenProjects();
+}
+
+function renderHiddenProjects() {
+  const root = $("#hidden-project-list");
+  if (!root) return;
+  const search = $("#hidden-project-search").value.trim().toLowerCase();
+  const paths = [...state.hiddenProjects].filter((path) => path.toLowerCase().includes(search)).sort((a, b) => a.localeCompare(b));
+  root.innerHTML = paths.length ? paths.map((path) => `<div class="hidden-project-row"><span class="hidden-project-icon">${icon("folder")}</span><div class="hidden-project-copy"><strong>${esc(projectName(path))}</strong><small>${esc(path)}</small></div><button type="button" class="quiet-button restore-project" data-restore-project="${esc(path)}" aria-label="Restore project ${esc(path)}" title="Restore project">${icon("eye")}<span>Restore</span></button></div>`).join("") : `<div class="thread-list-empty">${search ? "No matching directories" : "No hidden projects"}</div>`;
+}
+
+async function restoreProject(path) {
+  if (!setProjectHidden(path, false)) return;
+  expandProject(path);
+  renderThreads();
+  const queryVersion = state.threadsQueryVersion;
+  try {
+    // A restored directory may be absent from the currently loaded history page.
+    const params = { cwd: path, archived: state.archived, limit: 60, sortKey: "updated_at", sortDirection: "desc" };
+    const response = await api("thread/list", params);
+    const registered = await readRegisteredThreads(params, response?.data || []);
+    if (queryVersion !== state.threadsQueryVersion) return;
+    state.threads = uniqueThreads([...state.threads, ...(response?.data || []), ...registered]);
+    renderThreads();
+    renderWorkspaceRecents();
+  } catch (error) { toast(`Project restored; sessions could not be refreshed: ${error.message}`, "error"); }
+}
+
+function toggleProject(key) {
+  if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+  else state.collapsedProjects.add(key);
+  localStorage.setItem("codex.web.collapsedProjects", JSON.stringify([...state.collapsedProjects]));
+  renderThreads();
+}
+
+function expandProject(path) {
+  const key = path ? normalizeProjectPath(path) : "__no_project__";
+  if (!state.collapsedProjects.delete(key)) return;
+  localStorage.setItem("codex.web.collapsedProjects", JSON.stringify([...state.collapsedProjects]));
+}
+
+function renderWorkspaceRecents() {
+  const paths = [...new Map(state.threads.filter((thread) => thread.cwd && !isProjectHidden(thread.cwd)).map((thread) => [normalizeProjectPath(thread.cwd), thread.cwd])).values()].slice(0, 4);
+  const root = $("#workspace-recents");
+  if (!root) return;
+  if (!paths.length) { root.innerHTML = ""; return; }
+  root.innerHTML = `<div class="recents-label">RECENT DIRECTORIES</div>${paths.map((path) => `<button class="recent-path" data-path="${esc(path)}">${icon("folder")}<span>${esc(path)}</span>${icon("arrow-right")}</button>`).join("")}`;
+}
+
+function renderModelOptions() {
+  const select = $("#model-select");
+  const current = state.activeThread
+    ? (state.activeThread.model || state.activeThread.thread?.model || "")
+    : state.newSessionModel;
+  select.innerHTML = `<option value="">Default model</option>${state.models.filter((model) => !model.hidden).map((model) => `<option value="${esc(model.id)}">${esc(model.displayName || model.id)}</option>`).join("")}`;
+  select.value = state.models.some((model) => model.id === current) ? current : "";
+  select.disabled = !state.models.length;
+  renderEffortOptions();
+}
+
+function renderEffortOptions() {
+  const select = $("#effort-select");
+  const current = state.activeThread
+    ? (state.activeThread.reasoningEffort || state.activeThread.thread?.reasoningEffort || "")
+    : state.newSessionEffort;
+  const model = state.models.find((item) => item.id === $("#model-select").value);
+  const efforts = model?.supportedReasoningEfforts || [];
+  select.innerHTML = `<option value="">Default effort</option>${efforts.map((item) => {
+    const value = item.reasoningEffort;
+    return `<option value="${esc(value)}">${esc(value)}</option>`;
+  }).join("")}`;
+  select.value = efforts.some((item) => item.reasoningEffort === current) ? current : "";
+  select.disabled = !model || !efforts.length;
+}
+
+function renderHeader() {
+  renderForkOperation();
+  syncRuntime();
+  const data = state.activeThread;
+  const thread = data?.thread;
+  $("#thread-title").textContent = thread ? (thread.name || thread.preview || "Untitled session") : "No session selected";
+  $("#thread-path").textContent = thread?.cwd || "Choose a project session or start a new one";
+  $("#composer-directory").textContent = thread?.cwd || "";
+  $("#approval-policy-label").textContent = policyLabel(data?.approvalPolicy || state.approvalPolicy);
+  $("#stop-turn").hidden = !state.running;
+  $("#stop-turn").disabled = !state.rpc || !state.turnId || Boolean(runtimeFor()?.stopping) || Boolean(data?.historyReadOnly);
+  $("#send-turn").hidden = false;
+  $("#send-turn").disabled = !state.rpc || Boolean(runtimeFor()?.inflight && !runtimeFor()?.running) || state.historyBusy.has(thread?.id);
+  $("#fork-thread").disabled = !thread || state.running || state.activeThreadArchived || state.historyBusy.has(thread?.id);
+  $("#message-index-toggle").disabled = !thread;
+  $("#send-turn").title = runtimeFor()?.running ? "Send follow-up" : "Send message";
+  $("#composer-input").disabled = !state.rpc;
+  const readOnlyAgent = embeddedAgent && (thread?.canAcceptDirectInput === false || data?.historyReadOnly);
+  document.body.classList.toggle("agent-read-only", Boolean(readOnlyAgent));
+  $("#agent-input-note").hidden = !embeddedAgent;
+  $("#agent-input-note").textContent = data?.historyReadOnly ? "Saved history. Reconnect this agent to check for live updates." : readOnlyAgent ? "This agent receives tasks from its parent. You can inspect its work and stop the current turn." : "Messages here go directly to this agent.";
+  if (readOnlyAgent) {
+    $("#composer-input").disabled = true;
+    $("#send-turn").disabled = true;
+  }
+  renderActivity();
+  renderModelOptions();
+  if (readOnlyAgent) { $("#model-select").disabled = true; $("#effort-select").disabled = true; }
+  renderThreads();
+  renderBranchBar();
+  renderQuestionContext();
+  renderPendingSteers();
+}
+
+function renderConversation(history = false) {
+  const area = $("#conversation");
+  if (!state.activeThread) {
+    transcript.threadId = null;
+    $("#follow-latest").hidden = true;
+    if (area.querySelector(".welcome-state")) return;
+    area.innerHTML = `<div class="welcome-state">
+      <div class="welcome-symbol">C</div><h1>What are we building?</h1>
+      <div class="welcome-workspace"><label for="workspace-path">WORKING DIRECTORY</label><div class="directory-input-wrap home-directory-picker"><div class="path-input-row"><input id="workspace-path" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-controls="workspace-directory-suggestions" aria-expanded="false" placeholder="/absolute/path/to/project" value="${esc(localStorage.getItem("codex.web.cwd") || "")}" /><button id="start-workspace" class="icon-button accent-button" title="Start in this directory" aria-label="Start in this directory">${icon("arrow-right")}</button></div><div class="directory-suggestions" id="workspace-directory-suggestions" role="listbox" aria-label="Directories" hidden></div></div><div class="directory-hint">Type / to browse directories. Add / to enter a directory.</div></div>
+      <div class="welcome-recents" id="workspace-recents"></div>
+    </div>`;
+    bindDirectoryAutocomplete($("#workspace-path"), $("#workspace-directory-suggestions"));
+    renderWorkspaceRecents();
+    return;
+  }
+  transcript.render(state.items, {
+    threadId: state.activeThread.thread.id,
+    turns: runtimeFor()?.turns,
+    hasOlder: Boolean(state.threadTurnsCursor),
+    loadingOlder: state.loadingOlderTurns,
+    expandWork: state.expandWorking,
+    onWorkOpen: (turnId) => requestTurnHydration(turnId, 100),
+    onWorkPrefetch: (turnId) => requestTurnHydration(turnId, 40),
+    history,
+  });
+}
+
+function pinConversationToBottom() {
+  transcript.pin();
+}
+
+function closeMobileSidebar() {
+  if (window.matchMedia("(max-width: 760px)").matches) {
+    document.body.classList.add("sidebar-collapsed");
+  }
+}
+
+function handleNotification(method, params) {
+  agentsView.observe(method, params);
+  if (embeddedAgent && params.threadId === embeddedThreadId && ["turn/started", "turn/completed", "thread/status/changed", "thread/closed"].includes(method)) postToParent({ type: "codex:agent-event", method, params: { threadId: params.threadId, status: params.status, ...(params.turn ? { turn: { id: params.turn.id, status: params.turn.status } } : {}) } });
+  if (method === "account/login/completed") {
+    state.loginCompletions.set(params.loginId, params);
+    if (state.loginCompletions.size > 8) state.loginCompletions.delete(state.loginCompletions.keys().next().value);
+    finishAccountLogin(params);
+    return;
+  }
+  if (method === "account/updated") {
+    loadAccount();
+    loadLoginRequirements();
+    return;
+  }
+  state.activity.unshift({ method, params, at: Date.now() });
+  state.activity.length = Math.min(state.activity.length, 120);
+  const threadId = params.threadId || params.thread?.id;
+  const runtime = runtimeFor(threadId);
+  const visible = threadId && threadId === state.activeThread?.thread?.id;
+  let confirmedSteer = false;
+  if (method === "serverRequest/resolved") {
+    state.approvals = state.approvals.filter((request) => request.id !== params.requestId);
+    state.approval = state.approvals[0] || null;
+    renderApproval();
+  }
+  if (runtime) {
+    if (method === "turn/completed" || (method === "turn/started" && !runtime.completedTurns.has(params.turn.id))) rememberTurn(runtime, params.turn);
+    if (method === "turn/started" && !runtime.completedTurns.has(params.turn?.id)) {
+      if (runtime.turnId !== params.turn.id) runtime.activeItems.clear();
+      Object.assign(runtime, { running: true, stopping: false, turnId: params.turn.id,
+        startedAt: runtime.turns.get(params.turn.id)?.startedAt ?? Date.now(), phase: "working", detail: "" });
+    }
+    if (method === "turn/completed") {
+      runtime.completedTurns.add(params.turn.id);
+      if (runtime.completedTurns.size > 100) runtime.completedTurns.delete(runtime.completedTurns.values().next().value);
+      if (!runtime.turnId || runtime.turnId === params.turn.id) {
+        Object.assign(runtime, { running: false, sending: false, stopping: false, turnId: null, detail: "" });
+        runtime.activeItems.clear();
+      }
+      refreshThreads();
+    }
+    if (method === "item/started") {
+      runtime.activeItems.set(params.item.id, structuredClone(params.item));
+      runtime.phase = activityPhase(params.item);
+      runtime.detail = params.item.type === "commandExecution" ? params.item.command || "" : params.item.type === "reasoning" ? CodexTranscript.reasoningHeader(params.item) : "";
+    }
+    if (method === "item/completed") {
+      runtime.activeItems.delete(params.item.id);
+      const active = [...runtime.activeItems.values()].at(-1);
+      runtime.phase = activityPhase(active);
+      runtime.detail = active?.type === "reasoning" ? CodexTranscript.reasoningHeader(active) : "";
+    }
+    if (method === "item/reasoning/summaryTextDelta") {
+      const item = runtime.activeItems.get(params.itemId) || { type: "reasoning", id: params.itemId, summary: [] };
+      const index = params.summaryIndex || 0;
+      item.summary = [...(item.summary || [])];
+      item.summary[index] = (item.summary[index] || "") + (params.delta || "");
+      runtime.activeItems.set(params.itemId, item);
+      runtime.phase = "thinking";
+      runtime.detail = CodexTranscript.reasoningHeader(item);
+    }
+    if (method === "item/agentMessage/delta") { runtime.phase = "responding"; runtime.detail = ""; }
+    if (method === "thread/tokenUsage/updated") {
+      runtime.tokenUsage = params.tokenUsage || null;
+      runtime.tokenUsageSource = "live";
+      if (visible) renderSessionStatus();
+    }
+    if (method === "error") {
+      runtime.phase = params.willRetry ? "retrying" : "working";
+      runtime.detail = params.error?.message || "App-server reported an error";
+    }
+    if (params.item?.clientId) {
+      confirmedSteer = runtime.pendingSteers.has(params.item.clientId);
+      runtime.pending.delete(params.item.clientId);
+      runtime.pendingSteers.delete(params.item.clientId);
+    }
+  }
+  if (params.item?.type === "userMessage") appendLiveUserMessageToIndex(threadId, params.turnId, params.item);
+  if (method === "thread/started" && params.thread) {
+    upsertThread(params.thread);
+  } else if (method === "thread/name/updated") {
+    const thread = state.threads.find((item) => item.id === params.threadId);
+    if (thread) thread.name = params.threadName || thread.name;
+    if (state.activeThread?.thread?.id === params.threadId) state.activeThread.thread.name = params.threadName || state.activeThread.thread.name;
+    renderHeader();
+    renderQuestionTabs();
+  } else if (method === "thread/archived" || method === "thread/deleted") {
+    if (questionTabs().includes(params.threadId)) closeQuestionTab(params.threadId);
+    if (method === "thread/deleted") forgetBranchLinks(params.threadId);
+    state.threads = state.threads.filter((item) => item.id !== params.threadId);
+    if (state.activeThread?.thread?.id === params.threadId) clearActiveThread();
+    renderThreads();
+  } else if (method === "thread/unarchived") {
+    if (state.activeThread?.thread?.id === params.threadId) state.activeThreadArchived = false;
+    state.threads = state.threads.filter((item) => item.id !== params.threadId);
+    refreshThreads();
+  }
+
+  if (visible) {
+    switch (method) {
+      case "thread/reverted":
+        if (!state.historyBusy.has(threadId)) {
+          state.runtimes.delete(threadId);
+          openThread(threadId, true);
+        }
+        break;
+      case "turn/started":
+        mergeTurnItems(params.turn);
+        break;
+      case "turn/completed":
+        mergeTurnItems(params.turn);
+        state.items = state.items.map((entry) => entry.turnId === params.turn.id ? { ...entry, live: false,
+          interrupted: params.turn.status === "interrupted" && entry.live,
+          item: entry.item.status === "inProgress" ? { ...entry.item, status: params.turn.status } : entry.item } : entry);
+        if (["failed", "interrupted"].includes(params.turn.status)) upsertItem({ id: `turn-status-${params.turn.id}`, type: "turnStatus", status: params.turn.status, message: params.turn.error?.message }, { turnId: params.turn.id });
+        break;
+      case "item/started":
+      case "item/completed":
+        upsertItem(params.item, {
+          turnId: params.turnId || runtime?.turnId,
+          live: method === "item/started",
+          pending: false,
+          ...(confirmedSteer ? { steer: true } : {}),
+        });
+        break;
+      case "item/agentMessage/delta":
+        appendAgentDelta(params);
+        break;
+      case "item/commandExecution/outputDelta":
+      case "item/fileChange/outputDelta":
+        appendItemOutput(params);
+        break;
+      case "item/fileChange/patchUpdated": {
+        const entry = state.items.find((entry) => entry.item.id === params.itemId);
+        if (entry) upsertItem({ ...entry.item, changes: params.changes || entry.item.changes });
+        break;
+      }
+      case "item/plan/delta": {
+        appendTextDelta(params, "plan");
+        break;
+      }
+      case "item/reasoning/summaryTextDelta": {
+        const previous = state.items.find((entry) => entry.item.id === params.itemId)?.item;
+        const summary = [...(previous?.summary || [])];
+        const index = params.summaryIndex || 0;
+        summary[index] = (summary[index] || "") + (params.delta || "");
+        upsertItem({ ...previous, type: "reasoning", id: params.itemId, summary }, { turnId: params.turnId, live: true });
+        break;
+      }
+      case "turn/diff/updated":
+        state.diff = params.diff || "";
+        renderInspector();
+        break;
+      case "turn/plan/updated":
+        if (params.plan) upsertItem({ type: "planUpdate", id: `plan-${params.turnId}`, steps: params.plan, explanation: params.explanation }, { turnId: params.turnId });
+        break;
+      case "error":
+        toast(params.error?.message || "App-server reported an error", "error");
+        break;
+      default:
+        break;
+    }
+  }
+  if (visible) {
+    renderPendingSteers();
+    syncRuntime();
+    scheduleChatRender();
+    if (["turn/started", "turn/completed"].includes(method)) renderHeader();
+    if (!$("#inspector").hidden) renderInspector();
+  }
+}
+
+function upsertThread(thread) {
+  agentsView.observeThread(thread);
+  if (CodexAgents.isAgent(thread)) return;
+  const index = state.threads.findIndex((item) => item.id === thread.id);
+  if (index >= 0) state.threads[index] = { ...state.threads[index], ...thread };
+  else state.threads.unshift(thread);
+  renderThreads();
+  renderWorkspaceRecents();
+}
+
+function upsertItem(item, metadata = {}) {
+  if (!item?.id) return;
+  const index = state.items.findIndex((entry) => entry.item.id === item.id || (item.clientId && entry.item.clientId === item.clientId));
+  if (index >= 0) state.items[index] = { ...state.items[index], ...metadata, item };
+  else state.items.push({ item, turnId: runtimeFor()?.turnId, ...metadata });
+}
+
+function appendAgentDelta(params) {
+  appendTextDelta(params, "agentMessage");
+}
+
+function appendTextDelta(params, type) {
+  const item = state.items.find((row) => row.item.id === params.itemId)?.item;
+  upsertItem({ ...item, type, id: params.itemId, text: `${item?.text || ""}${params.delta || ""}` }, { turnId: params.turnId, live: true });
+}
+
+function appendItemOutput(params) {
+  const entry = state.items.find((row) => row.item.id === params.itemId);
+  if (!entry) return;
+  if (entry.item.type === "commandExecution") {
+    entry.item.aggregatedOutput = `${entry.item.aggregatedOutput || ""}${params.delta || ""}`;
+  } else if (entry.item.type === "fileChange") {
+    entry.item.output = `${entry.item.output || ""}${params.delta || ""}`;
+  }
+  entry.revision = (entry.revision || 0) + 1;
+}
+
+function mergeTurnItems(turn) {
+  for (const item of turn.items || []) agentsView.observeItem(item, state.activeThread?.thread?.id, true);
+  for (const entry of hydrateTurnItems([turn])) {
+    if (entry.item.clientId) {
+      runtimeFor()?.pending.delete(entry.item.clientId);
+      runtimeFor()?.pendingSteers.delete(entry.item.clientId);
+    }
+    upsertItem(entry.item, { ...entry, pending: false });
+  }
+}
+
+function handleServerRequest(request) {
+  if (state.approvals.some((pending) => pending.id === request.id)) return;
+  state.approvals.push(request);
+  state.approval = state.approvals[0] || null;
+  renderApproval();
+}
+
+function renderApproval() {
+  renderActivity();
+  const root = $("#approval-layer");
+  const request = state.approval;
+  root.hidden = !request;
+  if (!request) { root.innerHTML = ""; return; }
+  const params = request.params || {};
+  const command = params.command || params.cmd || params.reason || "";
+  const isCommand = request.method === "item/commandExecution/requestApproval" || request.method === "execCommandApproval";
+  const isFile = request.method === "item/fileChange/requestApproval" || request.method === "applyPatchApproval" || request.method === "item/fileChange/requestApproval";
+  const title = isCommand ? "Allow command?" : isFile ? "Apply file changes?" : "Codex needs a response";
+  const subtitle = isCommand ? "Review the command and working directory before allowing it." : isFile ? "Review the proposed workspace changes before continuing." : request.method;
+  const detail = command ? `<pre class="approval-code">${esc(command)}</pre>` : `<pre class="approval-json">${esc(JSON.stringify(params, null, 2))}</pre>`;
+  const buttons = isCommand
+    ? `<button class="quiet-button" data-approval="decline">Deny</button><button class="quiet-button" data-approval="acceptForSession">Allow this session</button><button class="approval-primary" data-approval="accept">Allow once</button>`
+    : isFile
+      ? `<button class="quiet-button" data-approval="decline">Deny</button><button class="approval-primary" data-approval="accept">Apply changes</button>`
+      : `<button class="quiet-button" data-approval="reject">Reject request</button>`;
+  root.innerHTML = `<div class="approval-backdrop"><section class="approval-card" role="dialog" aria-modal="true" aria-labelledby="approval-title"><div class="approval-icon">${icon("alert")}</div><div class="approval-copy"><span class="eyebrow">APPROVAL REQUIRED</span><h2 id="approval-title">${title}</h2><p>${esc(subtitle)}</p></div><div class="approval-detail">${params.cwd ? `<div class="approval-path"><span>DIRECTORY</span><code>${esc(params.cwd)}</code></div>` : ""}${detail}</div><div class="approval-actions">${buttons}</div></section></div>`;
+}
+
+function resolveApproval(decision) {
+  const request = state.approval;
+  if (!request || !state.rpc) return;
+  const currentMethods = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
+  const legacyMethods = ["execCommandApproval", "applyPatchApproval"];
+  const isLegacy = legacyMethods.includes(request.method);
+  if (decision === "reject" || (!currentMethods.includes(request.method) && !isLegacy)) {
+    state.rpc.reject(request.id, -32000, "Request rejected by the user");
+  } else if (isLegacy) {
+    const legacyDecision = ({
+      accept: "approved",
+      acceptForSession: "approved_for_session",
+      decline: { denied: { rejection: "Denied by the user" } },
+      cancel: "abort",
+    })[decision];
+    state.rpc.respond(request.id, { decision: legacyDecision });
+  } else {
+    state.rpc.respond(request.id, { decision });
+  }
+  state.approvals = state.approvals.filter((item) => item.id !== request.id);
+  state.approval = state.approvals[0] || null;
+  renderApproval();
+}
+
+async function openThread(threadId, preservePosition = false) {
+  if (embeddedThreadId && threadId !== embeddedThreadId) {
+    postToParent({ type: "codex:open-main", threadId, fork: state.forkOperation?.targetId === threadId });
+    return true;
+  }
+  if (!embeddedThreadId && state.activeThread?.thread?.id !== threadId) closeQuestionPane();
+  const requestId = ++state.threadOpenRequestId;
+  const previousThreadId = state.activeThread?.thread?.id;
+  state.threadOpenTarget = threadId;
+  const archived = state.archived;
+  const runtime = runtimeFor(threadId);
+  const usageAtResume = runtime.tokenUsage;
+  try {
+    let response;
+    try {
+      response = await api("thread/resume", {
+        threadId,
+        excludeTurns: true,
+        initialTurnsPage: { limit: 40, sortDirection: "desc", itemsView: "summary" },
+      });
+    } catch (error) {
+      if (!embeddedAgent) throw error;
+      const { thread } = await api("thread/read", { threadId, includeTurns: false });
+      response = { thread, model: thread?.model, reasoningEffort: thread?.reasoningEffort, historyReadOnly: true };
+    }
+    if (requestId !== state.threadOpenRequestId) {
+      unsubscribeInactiveThread(threadId);
+      return false;
+    }
+    if (response.thread?.id !== threadId) {
+      unsubscribeInactiveThread(response.thread?.id);
+      throw new Error("App-server returned a different session. The requested session was not opened.");
+    }
+    let page = response.initialTurnsPage;
+    let turns = page ? [...page.data].reverse() : [...(response.thread?.turns || [])];
+    if (!page && !turns.length) {
+      const pageResponse = await api("thread/turns/list", { threadId, limit: 40, sortDirection: "desc", itemsView: "summary" });
+      if (requestId !== state.threadOpenRequestId) {
+        unsubscribeInactiveThread(threadId);
+        return false;
+      }
+      turns = [...(pageResponse.data || [])].reverse();
+      page = pageResponse;
+    }
+    if (embeddedAgent && response.thread.canAcceptDirectInput == null) response.thread.canAcceptDirectInput = false;
+    agentsView.observeThread(response.thread);
+    if (!embeddedAgent) agentsView.setRoot(response.thread);
+    for (const turn of turns) for (const item of turn.items || []) agentsView.observeItem(item, threadId, true);
+    if (state.activeThread?.thread?.id !== threadId) {
+      saveSessionDraft(state.activeThread?.thread?.id || "__new__", { text: $("#composer-input").value, images: state.pendingImages });
+      const draft = loadSessionDraft(threadId);
+      $("#composer-input").value = draft?.text || "";
+      state.pendingImages = draft?.images || [];
+      resizeComposer();
+      renderImageAttachments();
+      state.questionContext = null;
+      renderQuestionContext();
+      $("#slash-menu")?.remove();
+    }
+    state.activeThread = response;
+    void refreshSavedTokenUsage(response.thread, requestId, usageAtResume);
+    state.threadOpenTarget = null;
+    if (previousThreadId && previousThreadId !== threadId) unsubscribeInactiveThread(previousThreadId);
+    state.activeThreadArchived = archived;
+    state.threadTurnsCursor = page?.nextCursor || null;
+    state.loadingOlderTurns = false;
+    state.items = hydrateTurnItems(turns, { placeholders: true });
+    for (const turn of turns) {
+      rememberTurn(runtime, turn);
+      if (turn.itemsView === "summary") runtime.turnHydration.set(turn.id, "idle");
+      else if (turn.itemsView === "full") runtime.turnHydration.set(turn.id, "full");
+    }
+    for (const entry of state.items) if (entry.item.clientId) {
+      runtime.pending.delete(entry.item.clientId);
+      runtime.pendingSteers.delete(entry.item.clientId);
+    }
+    state.items.push(...runtime.pending.values());
+    // App-server serializes the resume snapshot with this thread's events.
+    // Replaying earlier deltas here would duplicate text already in the snapshot.
+    {
+      const active = turns.find((turn) => turn.status === "inProgress");
+      runtime.running = Boolean(active);
+      runtime.turnId = active?.id || null;
+      if (!active) runtime.stopping = false;
+      runtime.startedAt = active ? runtime.turns.get(active.id)?.startedAt ?? Date.now() : null;
+      runtime.activeItems.clear();
+      for (const entry of state.items.filter((entry) => entry.live)) runtime.activeItems.set(entry.item.id, structuredClone(entry.item));
+      const item = [...runtime.activeItems.values()].at(-1);
+      runtime.phase = activityPhase(item);
+      runtime.detail = item?.type === "reasoning" ? CodexTranscript.reasoningHeader(item) : "";
+    }
+    state.diff = "";
+    localStorage.setItem("codex.web.cwd", response.cwd || response.thread.cwd || "");
+    renderHeader();
+    renderConversation(false);
+    prefetchRecentTurnDetails(turns);
+    if (!preservePosition) pinConversationToBottom();
+    renderInspector();
+    closeMobileSidebar();
+    if (!preservePosition || previousThreadId !== threadId) closeDialog();
+    if (embeddedThreadId) {
+      if (!embeddedAgent) await restoreQuestionContext();
+      postToParent({ type: "codex:ready", threadId, name: response.thread.name, ...(embeddedAgent ? { thread: response.thread } : {}) });
+    }
+    return true;
+  } catch (error) {
+    if (requestId === state.threadOpenRequestId && state.threadOpenTarget === threadId) state.threadOpenTarget = null;
+    toast(error.message, "error");
+    if (embeddedThreadId) postToParent({ type: "codex:pane-error", threadId, error: error.message });
+    return false;
+  }
+}
+
+async function loadOlderTurns() {
+  const threadId = state.activeThread?.thread?.id;
+  const requestId = state.threadOpenRequestId;
+  const cursor = state.threadTurnsCursor;
+  if (!threadId || !cursor) return { loaded: false, exhausted: true };
+  if (state.loadingOlderTurns && state.olderTurnsPromise) return state.olderTurnsPromise;
+  state.loadingOlderTurns = true;
+  transcript.pause();
+  renderConversation(true);
+  const task = (async () => {
+    const response = await api("thread/turns/list", {
+      threadId,
+      cursor,
+      limit: 40,
+      sortDirection: "desc",
+      itemsView: "summary",
+    });
+    if (state.activeThread?.thread?.id !== threadId || state.threadOpenRequestId !== requestId
+      || state.threadTurnsCursor !== cursor) return { loaded: false, superseded: true };
+    const existing = new Set(state.items.map((entry) => entry.item.id).filter(Boolean));
+    const olderItems = [];
+    for (const turn of response.data || []) {
+      const runtime = runtimeFor(threadId);
+      rememberTurn(runtime, turn);
+      if (turn.itemsView === "summary") runtime.turnHydration.set(turn.id, "idle");
+      else if (turn.itemsView === "full") runtime.turnHydration.set(turn.id, "full");
+    }
+    for (const entry of hydrateTurnItems([...(response.data || [])].reverse(), { placeholders: true })) {
+        const item = entry.item;
+        if (item.id && existing.has(item.id)) continue;
+        if (item.id) existing.add(item.id);
+        olderItems.push(entry);
+    }
+    state.items = [...olderItems, ...state.items];
+    state.threadTurnsCursor = response.nextCursor || null;
+    return { loaded: true, turnIds: (response.data || []).map((turn) => turn.id), nextCursor: state.threadTurnsCursor };
+  })();
+  state.olderTurnsPromise = task;
+  try {
+    return await task;
+  } catch (error) {
+    if (state.activeThread?.thread?.id === threadId) toast(error.message, "error");
+    return { loaded: false, error };
+  } finally {
+    if (state.olderTurnsPromise === task) state.olderTurnsPromise = null;
+    if (state.activeThread?.thread?.id === threadId && state.threadOpenRequestId === requestId) {
+      state.loadingOlderTurns = false;
+      renderConversation(true);
+    }
+  }
+}
+
+async function startThread(path, firstMessage = "") {
+  if (!embeddedThreadId) closeQuestionPane();
+  if (state.creating) return;
+  const requestId = ++state.threadOpenRequestId;
+  const cwd = path.trim();
+  const model = $("#model-select").value;
+  const effort = $("#effort-select").value;
+  if (!cwd || (!cwd.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(cwd))) {
+    toast("Enter an absolute working directory path", "error");
+    return;
+  }
+  const previousThreadId = state.activeThread?.thread?.id;
+  const openTarget = `__new__:${requestId}`;
+  state.threadOpenTarget = openTarget;
+  state.creating = true;
+  try {
+    const response = await api("thread/start", {
+      cwd,
+      ...(state.approvalPolicy ? { approvalPolicy: state.approvalPolicy } : {}),
+      model: model || undefined,
+    });
+    if (requestId !== state.threadOpenRequestId) {
+      unsubscribeInactiveThread(response.thread?.id);
+      return;
+    }
+    saveSessionDraft(previousThreadId || "__new__", { text: $("#composer-input").value, images: state.pendingImages });
+    state.activeThread = response;
+    agentsView.setRoot(response.thread);
+    state.threadOpenTarget = null;
+    if (previousThreadId && previousThreadId !== response.thread.id) unsubscribeInactiveThread(previousThreadId);
+    state.questionContext = null;
+    state.activeThreadArchived = false;
+    state.items = [];
+    state.threadTurnsCursor = null;
+    state.loadingOlderTurns = false;
+    runtimeFor(response.thread.id);
+    state.diff = "";
+    expandProject(cwd);
+    localStorage.setItem("codex.web.cwd", cwd);
+    upsertThread(response.thread);
+    renderHeader();
+    renderConversation();
+    pinConversationToBottom();
+    closeMobileSidebar();
+    closeDialog();
+    if (effort) {
+      try {
+        await api("thread/settings/update", { threadId: response.thread.id, effort });
+        if (requestId !== state.threadOpenRequestId || state.activeThread?.thread?.id !== response.thread.id) return;
+        state.activeThread.reasoningEffort = effort;
+        renderHeader();
+      } catch (error) {
+        toast(`Session started, but reasoning effort could not be applied: ${error.message}`, "error");
+      }
+    }
+    if (embeddedThreadId) {
+      postToParent({ type: "codex:open-main", threadId: response.thread.id, draft: { text: firstMessage, images: state.pendingImages } });
+      return;
+    }
+    if (firstMessage || state.pendingImages.length) await sendTurn(firstMessage);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    if (requestId === state.threadOpenRequestId && state.threadOpenTarget === openTarget) state.threadOpenTarget = null;
+    state.creating = false;
+  }
+}
+
+function clearActiveThread() {
+  agentsView.setRoot(null);
+  if (!embeddedThreadId) closeQuestionPane();
+  else postToParent({ type: "codex:close-pane", threadId: embeddedThreadId });
+  state.threadOpenRequestId += 1;
+  state.threadOpenTarget = null;
+  state.activeThread = null;
+  state.questionContext = null;
+  state.activeThreadArchived = false;
+  state.items = [];
+  state.threadTurnsCursor = null;
+  state.loadingOlderTurns = false;
+  state.running = false;
+  state.turnId = null;
+  state.diff = "";
+  renderHeader();
+  renderConversation();
+  renderInspector();
+}
+
+async function sendTurn(text = $("#composer-input").value) {
+  if (embeddedAgent && (state.activeThread?.thread?.canAcceptDirectInput === false || state.activeThread?.historyReadOnly)) return;
+  if (state.historyBusy.has(state.activeThread?.thread?.id)) return;
+  const message = text.trim();
+  if (!message && !state.pendingImages.length) return;
+  if (!state.activeThread) {
+    const path = $("#workspace-path")?.value || localStorage.getItem("codex.web.cwd") || "";
+    if (!path) { openNewThreadDialog(message); return; }
+    await startThread(path, message);
+    return;
+  }
+  const threadId = state.activeThread.thread.id;
+  const runtime = runtimeFor(threadId);
+  if (!state.rpc) return;
+  const expectedTurnId = runtime.running ? runtime.turnId : null;
+  if (runtime.running && !expectedTurnId) return;
+  const isSteer = Boolean(expectedTurnId);
+  if (!isSteer && runtime.inflight) return;
+  const images = [...state.pendingImages];
+  const questionContext = state.questionContext?.pending && state.questionContext.threadId === threadId ? state.questionContext : null;
+  const clientUserMessageId = crypto.randomUUID();
+  const input = [];
+  if (message || questionContext?.quote) input.push({ type: "text", text: questionContext?.quote ? `Regarding this record:\n\n${questionContext.quote}\n\nQuestion: ${message}` : message, textElements: [] });
+  if (questionContext) {
+    questionContext.pending = false;
+    if (!questionContext.persistent) {
+      state.questionContext = null;
+      renderQuestionContext();
+    }
+  }
+  input.push(...images.map((image) => ({ type: "image", url: image.dataUrl, detail: "auto" })));
+  const displayText = questionContext?.quote ? `Regarding selected record: ${message || "Question"}` : message || `${images.length} image attachment${images.length === 1 ? "" : "s"}`;
+  const pending = { item: { type: "userMessage", id: clientUserMessageId, clientId: clientUserMessageId, content: input }, pending: true, turnId: expectedTurnId, displayText };
+  if (isSteer) {
+    runtime.pendingSteers.set(clientUserMessageId, pending);
+  } else {
+    runtime.pending.set(clientUserMessageId, pending);
+    runtime.sending = true;
+    runtime.inflight = true;
+    runtime.startedAt = Date.now();
+    runtime.phase = "sending";
+    runtime.detail = "";
+    state.items.push(pending);
+  }
+  state.pendingImages = [];
+  saveSessionDraft(threadId, { text: "", images: [] });
+  $("#composer-input").value = "";
+  resizeComposer();
+  renderImageAttachments();
+  renderHeader();
+  renderConversation();
+  transcript.pin();
+  try {
+    const response = await api(expectedTurnId ? "turn/steer" : "turn/start", { threadId, input, clientUserMessageId, ...(expectedTurnId ? { expectedTurnId } : {}) });
+    const turnId = response?.turn?.id || response?.turnId || expectedTurnId;
+    if (!isSteer) {
+      pending.pending = false;
+      pending.turnId = turnId;
+      pending.revision = (pending.revision || 0) + 1;
+    }
+    if (turnId && !runtime.completedTurns.has(turnId) && (!runtime.turnId || runtime.turnId === turnId)) {
+      runtime.turnId = turnId;
+      runtime.running = true;
+      if (runtime.phase === "sending") runtime.phase = "working";
+    }
+    if (state.activeThread?.thread?.id === threadId && response?.turn && !runtime.completedTurns.has(turnId)) {
+      // Notifications may already contain newer data than this RPC snapshot.
+      for (const entry of hydrateTurnItems([response.turn])) {
+        if (entry.item.clientId) {
+          runtime.pending.delete(entry.item.clientId);
+          runtime.pendingSteers.delete(entry.item.clientId);
+        }
+        if (!state.items.some((row) => row.item.id === entry.item.id)) upsertItem(entry.item, { ...entry, pending: false });
+      }
+    }
+  } catch (error) {
+    if (questionContext) {
+      questionContext.pending = true;
+      if (!questionContext.persistent) {
+        state.questionContext = questionContext;
+        renderQuestionContext();
+      }
+    }
+    runtime.pending.delete(clientUserMessageId);
+    runtime.pendingSteers.delete(clientUserMessageId);
+    if (state.activeThread?.thread?.id === threadId) {
+      state.items = state.items.filter((entry) => entry !== pending);
+      if (!$("#composer-input").value && !state.pendingImages.length) {
+        $("#composer-input").value = text;
+        state.pendingImages = images;
+        saveSessionDraft(threadId, { text, images });
+        resizeComposer();
+        renderImageAttachments();
+      } else {
+        upsertItem({ ...pending.item }, { pending: false, failed: true });
+      }
+    } else {
+      pending.pending = false;
+      pending.failed = true;
+      delete pending.displayText;
+      runtime.pending.set(clientUserMessageId, pending);
+    }
+    toast(error.message, "error");
+  } finally {
+    if (!isSteer) {
+      runtime.sending = false;
+      runtime.inflight = false;
+    }
+    if (state.activeThread?.thread?.id === threadId) { renderHeader(); renderConversation(); }
+  }
+}
+
+async function stopTurn() {
+  if (state.activeThread?.historyReadOnly) return;
+  const threadId = state.activeThread?.thread?.id;
+  if (!threadId || !state.turnId) return;
+  const runtime = runtimeFor(threadId);
+  if (runtime.stopping) return;
+  runtime.stopping = true;
+  renderHeader();
+  try {
+    await api("turn/interrupt", { threadId, turnId: runtime.turnId });
+  } catch (error) {
+    runtime.stopping = false;
+    toast(error.message, "error");
+    if (state.activeThread?.thread?.id === threadId) renderHeader();
+  }
+}
+
+async function setThreadModel(model, effort) {
+  if (embeddedAgent && (state.activeThread?.thread?.canAcceptDirectInput === false || state.activeThread?.historyReadOnly)) return;
+  if (!state.activeThread) {
+    state.newSessionModel = model || "";
+    state.newSessionEffort = effort || "";
+    if (state.newSessionModel) localStorage.setItem("codex.web.newSessionModel", state.newSessionModel);
+    else localStorage.removeItem("codex.web.newSessionModel");
+    if (state.newSessionEffort) localStorage.setItem("codex.web.newSessionEffort", state.newSessionEffort);
+    else localStorage.removeItem("codex.web.newSessionEffort");
+    renderModelOptions();
+    return;
+  }
+  try {
+    await api("thread/settings/update", {
+      threadId: state.activeThread.thread.id,
+      model: model || null,
+      ...(effort !== undefined ? { effort: effort || null } : {}),
+    });
+    state.activeThread.model = model || state.activeThread.thread.model;
+    if (effort !== undefined) state.activeThread.reasoningEffort = effort || null;
+    renderModelOptions();
+    toast("Session settings updated");
+  } catch (error) { toast(error.message, "error"); }
+}
+
+async function setApprovalPolicy(policy) {
+  state.approvalPolicy = policy || "";
+  if (state.approvalPolicy) localStorage.setItem("codex.web.approvalPolicy", state.approvalPolicy);
+  else localStorage.removeItem("codex.web.approvalPolicy");
+  if (state.activeThread && state.approvalPolicy) {
+    try {
+      await api("thread/settings/update", { threadId: state.activeThread.thread.id, approvalPolicy: state.approvalPolicy });
+      state.activeThread.approvalPolicy = state.approvalPolicy;
+    } catch (error) { toast(error.message, "error"); }
+  } else if (state.activeThread) {
+    toast("New sessions will inherit the server default; this session keeps its current policy");
+  }
+  $("#approval-policy-label").textContent = policyLabel(state.activeThread?.approvalPolicy || state.approvalPolicy);
+  closeDialog();
+}
+
+function bindDirectoryAutocomplete(input, suggestions) {
+  if (!input || !suggestions || input.dataset.directoryPickerBound) return;
+  input.dataset.directoryPickerBound = "true";
+  let lookupTimer = null;
+  let lookupVersion = 0;
+  let controller = null;
+  let matches = [];
+  let selectedIndex = -1;
+
+  const hideSuggestions = () => {
+    suggestions.hidden = true;
+    suggestions.innerHTML = "";
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    matches = [];
+    selectedIndex = -1;
+  };
+
+  const renderSuggestions = (directories, parent, prefix, message = "") => {
+    matches = directories.map((name) => ({
+      name,
+      path: `${parent.endsWith("/") ? parent : `${parent}/`}${name}/`,
+    }));
+    selectedIndex = -1;
+    const rows = matches.map(({ name, path }, index) => {
+      const emphasized = prefix && name.startsWith(prefix)
+        ? `<strong>${esc(name.slice(0, prefix.length))}</strong>${esc(name.slice(prefix.length))}`
+        : esc(name);
+      return `<button type="button" class="directory-option" id="${esc(suggestions.id)}-option-${index}" role="option" aria-selected="false" data-directory-path="${esc(path)}"><span class="directory-option-icon" aria-hidden="true">${icon("folder")}</span><span>${emphasized}</span><span class="directory-option-enter" aria-hidden="true">${icon("arrow-right")}</span></button>`;
+    }).join("");
+    const empty = !rows
+      ? `<div class="directory-empty">${esc(message || "No matching directories")}</div>`
+      : "";
+    suggestions.innerHTML = `${rows}${empty}`;
+    suggestions.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  };
+
+  const loadSuggestions = async () => {
+    const value = input.value;
+    if (!value.startsWith("/")) { hideSuggestions(); return; }
+    const slash = value.lastIndexOf("/");
+    const hasTrailingSlash = value.endsWith("/");
+    const parent = hasTrailingSlash ? value : (value.slice(0, slash + 1) || "/");
+    const prefix = hasTrailingSlash ? "" : value.slice(slash + 1);
+    const version = ++lookupVersion;
+    controller?.abort();
+    controller = new AbortController();
+    suggestions.innerHTML = `<div class="directory-empty">Loading directories…</div>`;
+    suggestions.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    try {
+      const query = new URLSearchParams({ path: parent, prefix });
+      const response = await fetch(`/api/directories?${query}`, { signal: controller.signal });
+      const payload = response.headers.get("content-type")?.includes("application/json")
+        ? await response.json()
+        : await response.text();
+      if (version !== lookupVersion || !input.isConnected || input.value !== value) return;
+      if (!response.ok) throw new Error(typeof payload === "string" ? payload : "Could not read this directory");
+      renderSuggestions(payload.directories || [], parent, prefix);
+    } catch (error) {
+      if (error.name === "AbortError" || version !== lookupVersion) return;
+      renderSuggestions([], parent, prefix, error.message || "Could not read this directory");
+    }
+  };
+
+  const activateSuggestion = (index) => {
+    if (!matches.length) return;
+    selectedIndex = (index + matches.length) % matches.length;
+    suggestions.querySelectorAll(".directory-option").forEach((option, optionIndex) => {
+      const selected = optionIndex === selectedIndex;
+      option.classList.toggle("active", selected);
+      option.setAttribute("aria-selected", String(selected));
+    });
+    const active = suggestions.querySelector(`#${CSS.escape(suggestions.id)}-option-${selectedIndex}`);
+    input.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  };
+
+  input.addEventListener("input", () => {
+    window.clearTimeout(lookupTimer);
+    controller?.abort();
+    lookupVersion += 1;
+    hideSuggestions();
+    if (input.value.startsWith("/")) lookupTimer = window.setTimeout(loadSuggestions, 100);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" && matches.length) {
+      event.preventDefault();
+      activateSuggestion(selectedIndex + 1);
+    } else if (event.key === "ArrowUp" && matches.length) {
+      event.preventDefault();
+      activateSuggestion(selectedIndex < 0 ? matches.length - 1 : selectedIndex - 1);
+    } else if (event.key === "Enter" && selectedIndex >= 0 && matches[selectedIndex]) {
+      event.preventDefault();
+      input.value = matches[selectedIndex].path;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    } else if (event.key === "Enter" && input.closest(".home-directory-picker")) {
+      event.preventDefault();
+      startThread(input.value);
+    } else if (event.key === "Escape" && !suggestions.hidden) {
+      event.stopPropagation();
+      hideSuggestions();
+    }
+  });
+  suggestions.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-directory-path]");
+    if (!option) return;
+    input.value = option.dataset.directoryPath;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  });
+  input.closest(".modal-dialog")?.addEventListener("close", () => {
+    window.clearTimeout(lookupTimer);
+    controller?.abort();
+  }, { once: true });
+  if (input.value.startsWith("/")) input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function openNewThreadDialog(firstMessage = "") {
+  const cwd = localStorage.getItem("codex.web.cwd") || state.threads[0]?.cwd || "";
+  showDialog(`<div class="dialog-heading"><span class="eyebrow">NEW SESSION</span><h2>Choose a working directory</h2></div><form id="new-thread-form"><label class="field-label" for="dialog-cwd">ABSOLUTE PATH</label><div class="directory-input-wrap"><input id="dialog-cwd" class="dialog-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-controls="dialog-directory-suggestions" aria-expanded="false" placeholder="/home/user/project" value="${esc(cwd)}" /><div class="directory-suggestions" id="dialog-directory-suggestions" role="listbox" aria-label="Directories" hidden></div></div><div class="directory-hint">Type / to browse directories. Add / to enter a directory.</div><div class="dialog-error" id="dialog-error"></div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button type="submit" class="approval-primary">Start session</button></div></form>`, (form) => {
+    const value = form.querySelector("#dialog-cwd").value;
+    startThread(value, firstMessage);
+  });
+  bindDirectoryAutocomplete($("#dialog-cwd"), $("#dialog-directory-suggestions"));
+}
+
+function openThreadActions() {
+  if (!state.activeThread) return;
+  showDialog(`<div class="dialog-heading"><span class="eyebrow">SESSION ACTIONS</span><h2>${esc(state.activeThread.thread.name || "Untitled session")}</h2></div><div class="action-menu">
+    <button data-action="rename"><span>Rename</span><kbd>R</kbd></button>
+    <button data-action="fork"><span>Fork to new session</span><kbd>F</kbd></button>
+    <button data-action="rewind"><span>Rewind last turn</span></button>
+    <button data-action="compact"><span>Compact history</span><kbd>C</kbd></button>
+    <button data-action="review"><span>Review uncommitted changes</span><kbd>V</kbd></button>
+    ${state.activeThreadArchived
+      ? `<button data-action="unarchive"><span>Unarchive session</span><kbd>A</kbd></button>`
+      : `<button data-action="archive"><span>Archive session</span><kbd>A</kbd></button>`}
+    <button class="danger-action" data-action="delete"><span>Delete session</span><kbd>⌫</kbd></button>
+    <button data-action="copy-id"><span>Copy session ID</span></button>
+  </div>`);
+}
+
+async function runThreadAction(action) {
+  const threadId = state.activeThread?.thread?.id;
+  if (!threadId) return;
+  if (state.historyBusy.has(threadId)) { toast("A history operation is still running", "error"); return; }
+  closeDialog();
+  try {
+    switch (action) {
+      case "rename": {
+        const name = window.prompt("Session name", state.activeThread.thread.name || "");
+        if (name === null) return;
+        await api("thread/name/set", { threadId, name: name.trim() });
+        state.activeThread.thread.name = name.trim();
+        renderHeader();
+        break;
+      }
+      case "fork": {
+        historyAction("fork");
+        break;
+      }
+      case "rewind": historyAction("rewind", latestRecord(true)); break;
+      case "compact":
+        await api("thread/compact/start", { threadId });
+        toast("Compaction started");
+        break;
+      case "review":
+        await api("review/start", { threadId, target: { type: "uncommittedChanges" }, delivery: "inline" });
+        toast("Review started");
+        break;
+      case "archive":
+        await api("thread/archive", { threadId });
+        state.threads = state.threads.filter((item) => item.id !== threadId);
+        clearActiveThread();
+        renderThreads();
+        break;
+      case "unarchive":
+        await api("thread/unarchive", { threadId });
+        state.activeThreadArchived = false;
+        state.threads = state.threads.filter((item) => item.id !== threadId);
+        await refreshThreads();
+        renderThreads();
+        break;
+      case "delete":
+        if (!window.confirm(`Permanently delete session "${state.activeThread.thread.name || state.activeThread.thread.preview || threadId}" and its local history? Subagent conversations in this session will also be deleted.`)) return;
+        await api("thread/delete", { threadId });
+        await forgetBranchLinks(threadId);
+        state.threads = state.threads.filter((item) => item.id !== threadId);
+        clearActiveThread();
+        renderThreads();
+        break;
+      case "copy-id":
+        await navigator.clipboard.writeText(threadId);
+        toast("Session ID copied");
+        break;
+    }
+  } catch (error) { toast(error.message, "error"); }
+}
+
+async function deleteProjectSessions(path, name) {
+  const projectPath = String(path || "").trim();
+  const archived = state.archived;
+  const threads = [];
+  let cursor;
+  do {
+    const response = await api("thread/list", {
+      limit: 100,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      archived,
+      cwd: projectPath,
+      ...(cursor ? { cursor } : {}),
+    });
+    threads.push(...(response?.data || []).map((thread) => ({ ...thread, archived })));
+    cursor = response?.nextCursor || null;
+  } while (cursor);
+
+  const registered = await readRegisteredThreads({ cwd: projectPath, archived }, threads);
+  threads.push(...registered.map(thread => ({ ...thread, archived })));
+  const unique = [...new Map(threads
+    .filter((thread) => thread?.id)
+    .map((thread) => [thread.id, thread]))
+    .values()];
+  if (!unique.length) {
+    toast(`No ${archived ? "archived " : "active "}sessions found in ${name}`);
+    return;
+  }
+  const rows = orderedSessions(unique).map((thread) => {
+    const title = thread.name || thread.preview || "Untitled session";
+    const branch = branchFor(thread.id);
+    const meta = `${branch ? "Question branch · " : ""}${thread.archived ? "Archived · " : ""}${relativeTime(thread.updatedAt)}`;
+    return `<label class="bulk-delete-row"><input type="checkbox" name="thread-id" value="${esc(thread.id)}" checked /><span><strong>${esc(title)}</strong><small>${esc(meta)}</small></span></label>`;
+  }).join("");
+  const scopeLabel = archived ? "archived" : "active";
+  showDialog(`<div class="dialog-heading"><span class="eyebrow">${scopeLabel.toUpperCase()} PROJECT SESSIONS</span><h2>Choose sessions to delete</h2><p class="bulk-delete-path">${esc(projectPath)}</p></div><form id="bulk-delete-form"><label class="bulk-delete-select-all"><input type="checkbox" id="bulk-delete-select-all" checked /><span>Select all <small>(${unique.length})</small></span></label><div class="bulk-delete-list">${rows}</div><div class="bulk-delete-warning">Deleting a session also deletes its child agent threads. Deleted history cannot be restored.</div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button type="submit" class="bulk-delete-submit" id="bulk-delete-submit">Delete ${unique.length} sessions</button></div></form>`, async (form) => {
+    const ids = [...form.querySelectorAll('input[name="thread-id"]:checked')].map((input) => input.value);
+    if (!ids.length) return;
+    if (!window.confirm(`Permanently delete ${ids.length} selected ${scopeLabel} sessions from \"${name}\"?\n\n${projectPath}\n\nThis cannot be undone.`)) return;
+    await deleteSelectedProjectThreads(unique.filter((thread) => ids.includes(thread.id)), name);
+  });
+  const form = $("#bulk-delete-form");
+  const selectAll = $("#bulk-delete-select-all");
+  const updateCount = () => {
+    const checkboxes = [...form.querySelectorAll('input[name="thread-id"]')];
+    const selected = checkboxes.filter((input) => input.checked).length;
+    selectAll.checked = selected === checkboxes.length;
+    selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
+    const button = $("#bulk-delete-submit");
+    button.disabled = selected === 0;
+    button.textContent = `Delete ${selected} ${selected === 1 ? "session" : "sessions"}`;
+  };
+  selectAll.addEventListener("change", () => {
+    form.querySelectorAll('input[name="thread-id"]').forEach((input) => { input.checked = selectAll.checked; });
+    updateCount();
+  });
+  form.querySelectorAll('input[name="thread-id"]').forEach((input) => input.addEventListener("change", updateCount));
+  updateCount();
+}
+
+async function deleteSelectedProjectThreads(threads, name) {
+  closeDialog();
+  let deleted = 0;
+  const failures = [];
+  for (const thread of threads) {
+    try {
+      await api("thread/delete", { threadId: thread.id });
+      await forgetBranchLinks(thread.id);
+      deleted += 1;
+      const deletedIds = new Set([thread.id]);
+      let foundDescendant = true;
+      while (foundDescendant) {
+        foundDescendant = false;
+        for (const item of state.threads) {
+          if (item.parentThreadId && deletedIds.has(item.parentThreadId) && !deletedIds.has(item.id)) {
+            deletedIds.add(item.id);
+            foundDescendant = true;
+          }
+        }
+      }
+      state.threads = state.threads.filter((item) => !deletedIds.has(item.id));
+      if (state.activeThread?.thread?.id === thread.id) clearActiveThread();
+    } catch (error) {
+      failures.push({ thread, error });
+    }
+  }
+  renderThreads();
+  renderWorkspaceRecents();
+  if (failures.length) {
+    const names = failures.slice(0, 3).map(({ thread }) => thread.name || thread.preview || thread.id).join(", ");
+    toast(`Deleted ${deleted} of ${threads.length} sessions. Failed: ${names}${failures.length > 3 ? ` and ${failures.length - 3} more` : ""}`, "error");
+  } else {
+    toast(`Deleted ${deleted} selected sessions from ${name}`);
+  }
+}
+
+function openApprovalPolicyMenu() {
+  const options = [
+    ["", "Server default", "New sessions inherit the policy from the local Codex configuration."],
+    ["untrusted", "Untrusted", "Ask before running commands outside the trusted workspace."],
+    ["on-request", "On request", "Allow routine work and ask when Codex needs more access."],
+    ["never", "Never ask", "Do not request approval during turns."],
+  ];
+  const current = state.activeThread?.approvalPolicy || state.approvalPolicy;
+  showDialog(`<div class="dialog-heading"><span class="eyebrow">PERMISSIONS</span><h2>Approval policy</h2></div><div class="policy-options">${options.map(([value, title, detail]) => `<button data-policy="${value}" class="policy-option${current === value ? " current" : ""}"><span class="policy-radio"></span><span><strong>${title}</strong><small>${detail}</small></span></button>`).join("")}</div><div class="dialog-actions"><button class="quiet-button" data-close-dialog>Close</button></div>`);
+}
+
+function renderInspector() {
+  const root = $("#inspector-content");
+  if (!root) return;
+  if ($(".inspector-tabs button.active")?.dataset.inspectorTab === "activity") {
+    root.innerHTML = state.activity.length ? state.activity.slice(0, 60).map((event) => `<div class="event-row"><span class="event-dot"></span><div><strong>${esc(event.method)}</strong><small>${esc(relativeTime(event.at / 1000))}</small></div></div>`).join("") : `<div class="empty-inspector">No activity yet.</div>`;
+    return;
+  }
+  if (state.diff) {
+    root.innerHTML = `<div class="diff-summary"><span class="diff-indicator"></span><span>Latest turn diff</span></div>${CodexDiff.fromPatch(state.diff).map(CodexDiff.link).join("")}`;
+    return;
+  }
+  const changes = state.items.filter(({ item }) => item.type === "fileChange" && item.changes?.length);
+  if (changes.length) {
+    root.innerHTML = changes.map((entry, index) => `<div class="change-set-label">Change ${index + 1}<span>${esc(({ completed: "Applied", inProgress: "In progress", failed: "Failed", declined: "Declined" })[entry.item.status] || "")}</span></div>${CodexDiff.fromItem(entry).map(CodexDiff.link).join("")}`).join("");
+  } else root.innerHTML = `<div class="empty-inspector">No changes in this session yet.</div>`;
+}
+
+function openFileDiff(button) {
+  const threadId = state.activeThread?.thread?.id;
+  const itemId = button.dataset.changeItem;
+  const aggregate = button.hasAttribute("data-diff-aggregate");
+  const getFiles = () => {
+    if (threadId !== state.activeThread?.thread?.id) return [];
+    if (aggregate) return CodexDiff.fromPatch(state.diff);
+    const entry = state.items.find(entry => entry.item.id === itemId);
+    return entry ? CodexDiff.fromItem(entry) : [];
+  };
+  closeDialog();
+  const anchor = transcript.captureAnchor();
+  const follow = transcript.follow;
+  const dialog = CodexDiff.open(getFiles, Number(button.dataset.changeIndex) || 0, toast);
+  dialog?.addEventListener("close", () => {
+    if (threadId !== state.activeThread?.thread?.id) return;
+    if (button.isConnected) button.focus({ preventScroll: true });
+    transcript.restorePosition(follow, anchor);
+  }, { once: true });
+}
+
+function showDialog(content, onSubmit) {
+  closeDialog();
+  const dialog = document.createElement("dialog");
+  dialog.className = "modal-dialog";
+  dialog.innerHTML = `<div class="modal-content">${content}</div>`;
+  $("#modal-root").append(dialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeDialog();
+    const close = event.target.closest("[data-close-dialog]");
+    if (close) closeDialog();
+    const policy = event.target.closest("[data-policy]");
+    if (policy) setApprovalPolicy(policy.dataset.policy);
+    const action = event.target.closest("[data-action]");
+    if (action) runThreadAction(action.dataset.action);
+  });
+  const form = dialog.querySelector("form");
+  if (form && onSubmit) form.addEventListener("submit", (event) => { event.preventDefault(); onSubmit(form); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
+  dialog.querySelector("input")?.focus();
+}
+
+function closeDialog() {
+  const dialog = $(".modal-dialog");
+  if (dialog?.open) dialog.close();
+  else dialog?.remove();
+}
+
+function renderImageAttachments() {
+  const context = $("#composer-context");
+  if (!state.pendingImages.length) { context.hidden = true; return; }
+  context.hidden = false;
+  $("#composer-context-text").textContent = state.pendingImages.map((image) => image.name).join(" · ");
+}
+
+function resizeComposer() {
+  const input = $("#composer-input");
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
+}
+
+const slashCommands = [
+  ["/new", "New session", false, "[directory]"],
+  ["/status", "Session configuration and token usage", true],
+  ["/messages", "User message directory", true],
+  ["/agents", "Subagents and their conversations", true],
+  ["/pwd", "Show working directory", true],
+  ["/diff", "Show workspace changes", true],
+  ["/copy", "Copy latest response", true],
+  ["/fork", "Independent fork", true, "[name]"],
+  ["/ask", "Question branch", true, "[question]"],
+  ["/rewind", "Rewind last turn", true],
+  ["/model", "Choose model", false, "[model]"],
+  ["/effort", "Reasoning effort", false, "[effort]"],
+  ["/review", "Review changes", true], ["/compact", "Compact history", true],
+  ["/rename", "Rename session", true, "[name]"], ["/stop", "Stop turn", true],
+  ["/archive", "Archive or restore", true], ["/delete", "Delete session", true],
+  ["/settings", "Approval policy"], ["/help", "Commands"],
+];
+let slashIndex = 0, slashMatches = [], commandBusy = false;
+
+function maybeShowSlashMenu(reset = true) {
+  const input = $("#composer-input");
+  let menu = $("#slash-menu");
+  const value = input.value.trimStart();
+  if (!/^\/[^\s/]*$/.test(value)) { menu?.remove(); return; }
+  slashMatches = slashCommands.filter(([command]) => command.startsWith(value.toLowerCase()));
+  if (reset) slashIndex = 0;
+  slashIndex = Math.max(0, Math.min(slashIndex, slashMatches.length - 1));
+  if (!menu) {
+    menu = document.createElement("div");
+    menu.id = "slash-menu";
+    menu.className = "slash-menu";
+    $("#composer-form").prepend(menu);
+  }
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", "Commands");
+  menu.innerHTML = slashMatches.length ? slashMatches.map(([command, description, needsSession, args], index) => `<button type="button" role="option" aria-selected="${index === slashIndex}" data-slash="${command}" ${needsSession && !state.activeThread ? 'aria-disabled="true"' : ""}><code>${command}</code><span>${description}${args ? ` ${args}` : ""}</span></button>`).join("") : `<div class="slash-empty">Unknown command</div>`;
+  menu.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}
+
+async function runSlashCommand(raw) {
+  const match = raw.trim().match(/^(\/\S+)(?:\s+([\s\S]*))?$/);
+  if (!match) throw new Error("Choose a command");
+  const command = match[1].toLowerCase(), argument = match[2]?.trim() || "";
+  const definition = slashCommands.find(([name]) => name === command);
+  if (!definition) throw new Error(`Unknown command: ${command}. Use /help.`);
+  const threadId = state.activeThread?.thread?.id;
+  if (definition[2] && !threadId) throw new Error("Select a session first");
+  if (argument && !definition[3]) throw new Error(`${command} does not take arguments`);
+  switch (command) {
+    case "/new": if (argument) await startThread(argument); else openNewThreadDialog(); break;
+    case "/status": showSessionStatus(); break;
+    case "/messages": openUserMessageIndex(); break;
+    case "/agents": agentsView.open(); break;
+    case "/pwd": toast(state.activeThread.cwd || state.activeThread.thread.cwd || "Working directory unavailable"); break;
+    case "/diff": {
+      const inspector = $("#inspector");
+      inspector.hidden = false;
+      hydrateLoadedTurnDetails(80);
+      renderInspector();
+      break;
+    }
+    case "/copy": {
+      const latest = latestRecord();
+      if (!latest?.item?.text) throw new Error("No assistant response to copy");
+      await navigator.clipboard.writeText(latest.item.text);
+      toast("Latest response copied");
+      break;
+    }
+    case "/model":
+    case "/effort": {
+      const select = $(command === "/model" ? "#model-select" : "#effort-select");
+      if (!argument) { select.focus(); select.showPicker?.(); break; }
+      const value = argument === "default" ? "" : argument;
+      if (![...select.options].some(option => option.value === value)) throw new Error(`Unavailable ${command.slice(1)}: ${argument}`);
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+      break;
+    }
+    case "/settings": openApprovalPolicyMenu(); break;
+    case "/review": await runThreadAction("review"); break;
+    case "/compact": await runThreadAction("compact"); break;
+    case "/fork": historyAction("fork", null, argument); break;
+    case "/ask": historyAction("ask", latestRecord() || latestRecord(true), argument); break;
+    case "/rewind": historyAction("rewind", latestRecord(true)); break;
+    case "/rename":
+      if (!argument) { await runThreadAction("rename"); break; }
+      await api("thread/name/set", { threadId, name: argument });
+      if (state.activeThread?.thread?.id === threadId) { state.activeThread.thread.name = argument; renderHeader(); }
+      await refreshThreads();
+      break;
+    case "/stop": $("#stop-turn").click(); break;
+    case "/archive": await runThreadAction(state.activeThreadArchived ? "unarchive" : "archive"); break;
+    case "/delete": await runThreadAction("delete"); break;
+    case "/help":
+      showDialog(`<div class="dialog-heading"><h2>Commands</h2></div><div class="command-reference">${slashCommands.map(([name, description, , args]) => `<div><code>${name}${args ? ` ${args}` : ""}</code><span>${description}</span></div>`).join("")}</div><div class="dialog-actions"><button class="quiet-button" data-close-dialog>Close</button></div>`);
+      break;
+  }
+  return true;
+}
+
+async function submitCommand(raw) {
+  if (commandBusy) return;
+  commandBusy = true;
+  const input = $("#composer-input"), sourceId = state.activeThread?.thread?.id;
+  const ticket = state.threadOpenRequestId;
+  input.value = "";
+  resizeComposer();
+  $("#slash-menu")?.remove();
+  try { await runSlashCommand(raw); }
+  catch (error) {
+    toast(error.message, "error");
+    if (state.activeThread?.thread?.id === sourceId && state.threadOpenRequestId === ticket && !input.value) { input.value = raw; resizeComposer(); }
+  } finally { commandBusy = false; }
+}
+
+function policyLabel(policy) {
+  return ({ "": "Server default", untrusted: "Untrusted", "on-request": "On request", never: "Never ask" })[policy] || "Server default";
+}
+
+function toolTitle(command = "") {
+  const text = String(command).trim().replace(/\s+/g, " ");
+  return text.length > 68 ? `${text.slice(0, 65)}…` : text || "Command";
+}
+
+function shorten(value = "", limit = 40) {
+  const text = String(value);
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function relativeTime(seconds) {
+  if (!seconds) return "recent";
+  const date = seconds > 10_000_000_000 ? seconds : seconds * 1000;
+  const elapsed = Math.max(0, Math.floor((Date.now() - date) / 1000));
+  if (elapsed < 60) return "now";
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m`;
+  if (elapsed < 86400) return `${Math.floor(elapsed / 3600)}h`;
+  return `${Math.floor(elapsed / 86400)}d`;
+}
+
+document.addEventListener("click", async (event) => {
+  const closeQuestion = event.target.closest("[data-close-question-thread-id]");
+  if (closeQuestion) { closeQuestionTab(closeQuestion.dataset.closeQuestionThreadId); return; }
+  const questionTab = event.target.closest("[data-question-thread-id]");
+  if (questionTab) { selectQuestionTab(questionTab.dataset.questionThreadId); return; }
+  if (event.target.closest("[data-fork-dismiss]")) { state.forkOperation = null; renderForkOperation(); return; }
+  if (event.target.closest("[data-fork-retry]")) { if (state.forkOperation) createIndependentFork(state.forkOperation); return; }
+  const history = event.target.closest("[data-history-action]");
+  if (history) {
+    const id = history.closest("[data-entry]")?.dataset.entry;
+    const entry = state.items.find(row => (row.item.clientId || row.item.id) === id);
+    if (entry) historyAction(history.dataset.historyAction, entry);
+    return;
+  }
+  if (event.target.closest("#fork-thread")) { historyAction("fork"); return; }
+  if (event.target.closest("#show-branches")) { showBranches().catch(error => toast(error.message, "error")); return; }
+  const fileDiff = event.target.closest("[data-change-item], [data-diff-aggregate]");
+  if (fileDiff) { openFileDiff(fileDiff); return; }
+  const hideProject = event.target.closest("[data-hide-project]");
+  if (hideProject) {
+    if (setProjectHidden(hideProject.dataset.hideProject, true) && !state.threads.some((thread) => !isProjectHidden(thread.cwd))) loadMoreThreads();
+    return;
+  }
+  const restore = event.target.closest("[data-restore-project]");
+  if (restore) { await restoreProject(restore.dataset.restoreProject); return; }
+  if (event.target.closest("#load-more-threads")) {
+    loadMoreThreads();
+    return;
+  }
+  if (event.target.closest("#load-older-turns")) {
+    loadOlderTurns();
+    return;
+  }
+  const deleteProject = event.target.closest("[data-delete-project]");
+  if (deleteProject) {
+    deleteProject.disabled = true;
+    try {
+      await deleteProjectSessions(deleteProject.dataset.deleteProject, deleteProject.dataset.projectName);
+    } catch (error) {
+      toast(`Could not load project sessions: ${error.message}`, "error");
+    } finally {
+      if (deleteProject.isConnected) deleteProject.disabled = false;
+    }
+    return;
+  }
+  const projectToggle = event.target.closest("[data-project-toggle]");
+  if (projectToggle) {
+    toggleProject(projectToggle.dataset.projectToggle);
+    return;
+  }
+  const newSession = event.target.closest("[data-new-session-path]");
+  if (newSession) {
+    startThread(newSession.dataset.newSessionPath);
+    return;
+  }
+  const thread = event.target.closest("button[data-thread-id]");
+  if (thread) selectThread(thread.dataset.threadId);
+  const recent = event.target.closest("[data-path]");
+  if (recent) startThread(recent.dataset.path);
+  const slash = event.target.closest("[data-slash]");
+  if (slash) {
+    const input = $("#composer-input");
+    input.value = `${slash.dataset.slash} `;
+    $("#slash-menu")?.remove();
+    input.focus();
+    resizeComposer();
+  }
+  const approval = event.target.closest("[data-approval]");
+  if (approval) resolveApproval(approval.dataset.approval);
+});
+
+$("#composer-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("#composer-input");
+  const text = input.value;
+  if (text.trimStart().startsWith("/") && !text.trimStart().startsWith("//")) {
+    await submitCommand(text);
+    return;
+  }
+  $("#slash-menu")?.remove();
+  await sendTurn(text.trimStart().startsWith("//") ? text.replace("//", "/") : text);
+});
+
+$("#composer-input").addEventListener("input", () => { resizeComposer(); maybeShowSlashMenu(); });
+$("#composer-input").addEventListener("keydown", (event) => {
+  if (event.isComposing) return;
+  if ($("#slash-menu") && slashMatches.length) {
+    if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      slashIndex = (slashIndex + (event.key === "ArrowDown" ? 1 : -1) + slashMatches.length) % slashMatches.length;
+      maybeShowSlashMenu(false);
+      return;
+    }
+    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+      event.preventDefault();
+      const command = slashMatches[slashIndex][0];
+      if (event.key === "Tab") { event.target.value = `${command} `; $("#slash-menu")?.remove(); resizeComposer(); }
+      else submitCommand(command);
+      return;
+    }
+  }
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault(); $("#composer-form").requestSubmit();
+  }
+  if (event.key === "Escape") $("#slash-menu")?.remove();
+});
+
+$("#new-thread").addEventListener("click", () => openNewThreadDialog());
+$("#theme-toggle").addEventListener("click", toggleTheme);
+$("#work-view-toggle").addEventListener("click", toggleWorkView);
+$("#message-index-toggle").addEventListener("click", openUserMessageIndex);
+document.addEventListener("click", (event) => {
+  if (event.target.closest("#start-workspace")) startThread($("#workspace-path")?.value || "");
+});
+$("#thread-search").addEventListener("input", (event) => {
+  state.search = event.target.value;
+  state.threadsQueryVersion += 1;
+  state.threadsNextCursor = null;
+  state.threadsLoadingMore = false;
+  window.clearTimeout(state.searchTimer);
+  renderThreads();
+  state.searchTimer = window.setTimeout(refreshThreads, 260);
+});
+$("#archive-view-toggle").addEventListener("click", () => {
+  state.archived = !state.archived;
+  state.threadsQueryVersion += 1;
+  state.threads = [];
+  state.threadsNextCursor = null;
+  state.threadsLoadingMore = false;
+  renderThreads();
+  refreshThreads();
+});
+$("#refresh-threads").addEventListener("click", async () => { await loadBranchLinks(); await refreshThreads(); });
+window.addEventListener("focus", () => { if (state.rpc) loadBranchLinks(); });
+$("#hidden-projects").addEventListener("click", openHiddenProjects);
+window.addEventListener("storage", (event) => {
+  if (event.key === "codex.web.theme") {
+    document.documentElement.dataset.theme = event.newValue === "dark" ? "dark" : "light";
+    syncThemeControl();
+    return;
+  }
+  if (event.key !== "codex.web.hiddenProjects" && event.key !== null) return;
+  state.hiddenProjects = readHiddenProjects();
+  renderThreads();
+  renderWorkspaceRecents();
+  renderHiddenProjects();
+});
+$("#thread-menu").addEventListener("click", openThreadActions);
+$("#approval-policy-button").addEventListener("click", openApprovalPolicyMenu);
+document.addEventListener("visibilitychange", renderActivity);
+$("#stop-turn").addEventListener("click", stopTurn);
+$("#model-select").addEventListener("change", (event) => {
+  if (!state.activeThread) {
+    state.newSessionModel = event.target.value;
+    if (state.newSessionModel) localStorage.setItem("codex.web.newSessionModel", state.newSessionModel);
+    else localStorage.removeItem("codex.web.newSessionModel");
+    const model = state.models.find((item) => item.id === state.newSessionModel);
+    const supported = model?.supportedReasoningEfforts || [];
+    if (!supported.some((item) => item.reasoningEffort === state.newSessionEffort)) {
+      state.newSessionEffort = "";
+      localStorage.removeItem("codex.web.newSessionEffort");
+    }
+  }
+  renderEffortOptions();
+  setThreadModel(event.target.value, $("#effort-select").value);
+});
+$("#effort-select").addEventListener("change", (event) => setThreadModel($("#model-select").value, event.target.value));
+$("#attach-image").addEventListener("click", () => $("#image-input").click());
+$("#image-input").addEventListener("change", async (event) => {
+  const files = [...event.target.files].filter((file) => file.type.startsWith("image/"));
+  for (const file of files) {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    state.pendingImages.push({ name: file.name, dataUrl });
+  }
+  renderImageAttachments();
+  event.target.value = "";
+});
+$("#clear-context").addEventListener("click", () => { state.pendingImages = []; renderImageAttachments(); });
+$("#clear-question-context").addEventListener("click", () => { state.questionContext = null; renderQuestionContext(); });
+$("#diff-toggle").addEventListener("click", () => {
+  const inspector = $("#inspector");
+  inspector.hidden = !inspector.hidden;
+  if (!inspector.hidden) hydrateLoadedTurnDetails(80);
+  renderInspector();
+});
+$("#close-inspector").addEventListener("click", () => { $("#inspector").hidden = true; });
+document.querySelectorAll("[data-inspector-tab]").forEach((button) => button.addEventListener("click", () => {
+  document.querySelectorAll("[data-inspector-tab]").forEach((tab) => tab.classList.toggle("active", tab === button));
+  renderInspector();
+}));
+$("#sidebar-toggle").addEventListener("click", () => {
+  document.body.classList.toggle("sidebar-collapsed");
+  syncSidebarToggle();
+});
+$("#sidebar-reopen").addEventListener("click", () => {
+  document.body.classList.remove("sidebar-collapsed");
+  syncSidebarToggle();
+});
+$("#account-button").addEventListener("click", openAccountDialog);
+
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-agent-open]");
+  if (!button) return;
+  if (embeddedAgent) postToParent({ type: "codex:open-agent", threadId: button.dataset.agentOpen });
+  else agentsView.openAgent(button.dataset.agentOpen);
+});
+
+document.addEventListener("keydown", (event) => {
+  const modifier = event.metaKey || event.ctrlKey;
+  if (modifier && event.key.toLowerCase() === "n") { event.preventDefault(); openNewThreadDialog(); }
+  if (modifier && event.key.toLowerCase() === "k") { event.preventDefault(); $("#thread-search").focus(); }
+  if (event.key === "Escape") closeDialog();
+});
+
+if (window.matchMedia("(max-width: 760px)").matches) {
+  document.body.classList.add("sidebar-collapsed");
+}
+function syncSidebarToggle() {
+  const collapsed = document.body.classList.contains("sidebar-collapsed");
+  const button = $("#sidebar-toggle");
+  button.querySelector("use")?.setAttribute("href", collapsed ? "#icon-chevron-right" : "#icon-chevron-left");
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+syncSidebarToggle();
+syncThemeControl();
+syncWorkViewControl();
+bindDirectoryAutocomplete($("#workspace-path"), $("#workspace-directory-suggestions"));
+
+$("#close-question-pane").addEventListener("click", closeQuestionPane);
+const stackedQuestions = matchMedia("(max-width: 1000px)");
+let questionRatio = 50;
+function resizeQuestionPanes(value) {
+  questionRatio = Math.max(30, Math.min(70, value));
+  $("#workspace-panes").style.setProperty("--question-ratio", `${questionRatio}fr`);
+  $("#workspace-panes").style.setProperty("--question-remainder", `${100 - questionRatio}fr`);
+  $("#question-divider").setAttribute("aria-valuenow", String(Math.round(questionRatio)));
+  $("#question-divider").setAttribute("aria-orientation", stackedQuestions.matches ? "horizontal" : "vertical");
+}
+stackedQuestions.addEventListener("change", () => resizeQuestionPanes(50));
+resizeQuestionPanes(50);
+$("#question-divider").addEventListener("pointerdown", event => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.currentTarget.setPointerCapture(event.pointerId);
+  document.body.classList.add("resizing-question");
+});
+$("#question-divider").addEventListener("pointermove", event => {
+  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+  const bounds = $("#workspace-panes").getBoundingClientRect();
+  resizeQuestionPanes(100 * (stackedQuestions.matches ? (event.clientY - bounds.top) / bounds.height : (event.clientX - bounds.left) / bounds.width));
+});
+$("#question-divider").addEventListener("lostpointercapture", () => document.body.classList.remove("resizing-question"));
+$("#question-divider").addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  resizeQuestionPanes(event.key === "Home" ? 30 : event.key === "End" ? 70 : questionRatio + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -5 : 5));
+});
+$("#question-divider").addEventListener("dblclick", () => resizeQuestionPanes(50));
+
+connect().catch((error) => {
+  setConnection("error", "Unavailable");
+  toast(error.message, "error");
+  if (embeddedThreadId) postToParent({ type: "codex:pane-error", threadId: embeddedThreadId, error: error.message });
+  reconnect();
+});
+
+if (embeddedThreadId) window.addEventListener("pagehide", () => {
+  state.disposing = true;
+  clearTimeout(state.reconnectTimer);
+  state.socket?.close();
+});

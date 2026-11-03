@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+target="${CARGO_TARGET_DIR:-$HOME/.cache/codex-target}"
+bin="$target/release/codex"
+
+if [ ! -x "$bin" ]; then
+  bin="$target/debug/codex"
+fi
+
+if [ ! -x "$bin" ] && [ -x "$root/codex-rs/target/debug/codex" ]; then
+  bin="$root/codex-rs/target/debug/codex"
+fi
+
+if [ ! -x "$bin" ]; then
+  echo "Linux codex 尚未构建：" >&2
+  echo "  \"$root/build-linux.sh\" -j 8" >&2
+  exit 1
+fi
+
+exec "$bin" "$@"
