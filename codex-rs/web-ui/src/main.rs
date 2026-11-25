@@ -21,9 +21,13 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -274,10 +278,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/", get(index))
         .route("/app.js", get(script))
         .route("/agents.js", get(agents_script))
+        .route("/graph.js", get(graph_script))
         .route("/vendor.js", get(vendor_script))
         .route("/transcript.js", get(transcript_script))
         .route("/diff-view.js", get(diff_script))
         .route("/style.css", get(styles))
+        .route("/math.css", get(math_styles))
         .route("/healthz", get(health))
         .route("/api/directories", get(list_directories))
         .route("/api/session-usage", get(saved_usage))
@@ -312,10 +318,34 @@ async fn bind_listener(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await
 }
 
+fn asset_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let mut hasher = DefaultHasher::new();
+        for asset in [
+            include_str!("../static/index.html"),
+            include_str!("../static/app.js"),
+            include_str!("../static/transcript.js"),
+            include_str!("../static/style.css"),
+            include_str!("../static/math.css"),
+            include_str!("../static/agents.js"),
+            include_str!("../static/graph.js"),
+            include_str!("../static/vendor.js"),
+            include_str!("../static/diff-view.js"),
+        ] {
+            asset.hash(&mut hasher);
+        }
+        format!("{:016x}", hasher.finish())
+    })
+}
+
 async fn index() -> impl IntoResponse {
     (
         [(CACHE_CONTROL, "no-store")],
-        Html(include_str!("../static/index.html")),
+        Html(
+            include_str!("../static/index.html")
+                .replace("__CODEX_ASSET_VERSION__", asset_version()),
+        ),
     )
 }
 
@@ -346,6 +376,26 @@ async fn agents_script() -> impl IntoResponse {
             (CACHE_CONTROL, "no-store"),
         ],
         include_str!("../static/agents.js"),
+    )
+}
+
+async fn graph_script() -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../static/graph.js"),
+    )
+}
+
+async fn math_styles() -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/css; charset=utf-8"),
+            (CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../static/math.css"),
     )
 }
 
@@ -552,6 +602,30 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn index_versions_all_embedded_assets_without_caching() {
+        let response = index().await.into_response();
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!html.contains("__CODEX_ASSET_VERSION__"));
+        assert_eq!(asset_version().len(), 16);
+        for name in [
+            "style.css",
+            "math.css",
+            "vendor.js",
+            "diff-view.js",
+            "transcript.js",
+            "agents.js",
+            "graph.js",
+            "app.js",
+        ] {
+            assert!(html.contains(&format!("/{name}?v={}", asset_version())));
+        }
+    }
 
     #[test]
     fn host_options_accept_explicit_paths_and_reject_invalid_ports() {

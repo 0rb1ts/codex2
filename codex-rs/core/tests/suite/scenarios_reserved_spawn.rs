@@ -157,6 +157,7 @@ async fn finish_spawn_tool(
 
 fn create_request(name: &str, fork_history: bool) -> ThreadCreateRequest {
     ThreadCreateRequest {
+        task_graph_node: None,
         task_name: name.into(),
         fork_mode: fork_history.then_some(SpawnAgentForkMode::FullHistory),
         agent_type: None,

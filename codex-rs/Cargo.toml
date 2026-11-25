@@ -78,6 +78,8 @@ members = [
     "ext/memories",
     "ext/mcp",
     "ext/queue",
+    "ext/task-graph",
+    "task-graph",
     "ext/skills",
     "ext/web-search",
     "external-agent-migration",
@@ -285,6 +287,8 @@ codex-protocol = { path = "protocol" }
 codex-protocol-test-support = { path = "protocol/tests/support" }
 codex-prompts = { path = "prompts" }
 codex-queue-extension = { path = "ext/queue" }
+codex-task-graph = { path = "task-graph" }
+codex-task-graph-extension = { path = "ext/task-graph" }
 codex-responses-api-proxy = { path = "responses-api-proxy" }
 codex-response-debug-context = { path = "response-debug-context" }
 codex-rmcp-client = { path = "rmcp-client" }

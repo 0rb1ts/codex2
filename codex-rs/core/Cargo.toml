@@ -37,6 +37,7 @@ codex-diagnostics = { workspace = true }
 codex-direct-tool-timing = { workspace = true }
 codex-exec-server = { workspace = true }
 codex-extension-api = { workspace = true }
+codex-task-graph = { workspace = true }
 codex-extension-items = { workspace = true }
 codex-features = { workspace = true }
 codex-feedback = { workspace = true }

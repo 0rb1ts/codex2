@@ -37,6 +37,23 @@ async fn prepare_spawn_inputs(
     PreparedChildInheritance,
     AppServerClientMetadata,
 )> {
+    if let Some(error) = parent
+        .thread_extension_data()
+        .get::<codex_task_graph::GraphUnavailable>()
+    {
+        return Err(CodexErr::InvalidRequest(format!(
+            "Task Graph is unavailable: {}",
+            error.0
+        )));
+    }
+    if request.options.task_graph_node.is_some()
+        || parent
+            .thread_extension_data()
+            .get::<codex_task_graph::GraphRuntime>()
+            .is_some_and(|runtime| runtime.is_enabled())
+    {
+        return Err(CodexErr::UnsupportedOperation("host-reserved spawning does not yet support Task Graph assignments; use native spawn_agent".into()));
+    }
     let runtime = &parent.session.services.local_agent_runtime;
     let _membership = runtime.admit_start()?;
     let state = runtime.upgrade()?;

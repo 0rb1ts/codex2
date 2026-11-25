@@ -45,6 +45,7 @@ pub enum SlashCommand {
     Voice,
     Goal,
     Agents,
+    Graph,
     Side,
     Btw,
     Copy,
@@ -142,6 +143,7 @@ impl SlashCommand {
             SlashCommand::Voice => "start or stop voice; use /voice settings to choose a voice",
             SlashCommand::Goal => "set or view the goal for a long-running task",
             SlashCommand::Agents => "open the agent command center",
+            SlashCommand::Graph => "browse the task graph and node details",
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => {
                 "start a side conversation in an ephemeral fork"
@@ -205,6 +207,7 @@ impl SlashCommand {
             self,
             SlashCommand::Copy
                 | SlashCommand::Agents
+                | SlashCommand::Graph
                 | SlashCommand::Export
                 | SlashCommand::Raw
                 | SlashCommand::Diff
@@ -233,6 +236,7 @@ impl SlashCommand {
                 | SlashCommand::Resume
                 | SlashCommand::Agents
                 | SlashCommand::MultiAgents
+                | SlashCommand::Graph
                 | SlashCommand::Quit
                 | SlashCommand::Exit
                 | SlashCommand::Status
@@ -308,7 +312,7 @@ impl SlashCommand {
             | SlashCommand::Btw => true,
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
-            SlashCommand::Agents | SlashCommand::MultiAgents => true,
+            SlashCommand::Agents | SlashCommand::MultiAgents | SlashCommand::Graph => true,
             SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => false,
         }
     }
@@ -342,6 +346,15 @@ mod tests {
     #[test]
     fn stop_command_is_canonical_name() {
         assert_eq!(SlashCommand::Stop.command(), "stop");
+    }
+
+    #[test]
+    fn task_graph_command_is_read_only_and_available_while_busy() {
+        assert_eq!(SlashCommand::from_str("graph"), Ok(SlashCommand::Graph));
+        assert!(SlashCommand::Graph.available_during_task());
+        assert!(SlashCommand::Graph.available_in_side_conversation());
+        assert!(SlashCommand::Graph.available_when_thread_unavailable());
+        assert!(!SlashCommand::Graph.supports_inline_args());
     }
 
     #[test]

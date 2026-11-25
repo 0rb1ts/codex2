@@ -1386,6 +1386,9 @@
             "system_proxy_fallback": {
               "type": "boolean"
             },
+            "task_graph": {
+              "type": "boolean"
+            },
             "telepathy": {
               "type": "boolean"
             },
@@ -8147,6 +8150,9 @@
           "type": "boolean"
         },
         "system_proxy_fallback": {
+          "type": "boolean"
+        },
+        "task_graph": {
           "type": "boolean"
         },
         "telepathy": {

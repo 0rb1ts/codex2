@@ -25,6 +25,8 @@ pub(in crate::agent) struct PendingSpawn {
     edge_write: Option<JoinHandle<CodexResult<bool>>>,
     close_spawn_edge: bool,
     owner: SpawnOwner,
+    graph_spawn: Option<(codex_task_graph::GraphRuntime, String)>,
+    graph_write: Option<JoinHandle<std::io::Result<codex_task_graph::GraphRuntime>>>,
 }
 
 impl PendingSpawn {
@@ -40,11 +42,43 @@ impl PendingSpawn {
             edge_write: None,
             close_spawn_edge: false,
             owner,
+            graph_spawn: None,
+            graph_write: None,
         }
     }
 
     pub(super) fn set_edge_write(&mut self, edge_write: JoinHandle<CodexResult<bool>>) {
         self.edge_write = Some(edge_write);
+    }
+
+    pub(super) async fn bind_task_graph(
+        &mut self,
+        parent: codex_task_graph::GraphRuntime,
+        turn: String,
+        operation: String,
+        node: codex_task_graph::SpawnNode,
+    ) -> CodexResult<codex_task_graph::GraphRuntime> {
+        let child = self
+            .pending
+            .as_ref()
+            .expect("pending spawn owns a child")
+            .0
+            .to_string();
+        self.graph_spawn = Some((parent.clone(), operation.clone()));
+        self.graph_write = Some(tokio::spawn(async move {
+            parent.bind_child(turn, operation, node, child).await
+        }));
+        let result = self
+            .graph_write
+            .as_mut()
+            .expect("graph write was just installed")
+            .await;
+        self.graph_write = None;
+        result?.map_err(|error| {
+            codex_protocol::error::CodexErr::InvalidRequest(format!(
+                "Task Graph spawn failed: {error}"
+            ))
+        })
     }
 
     pub(super) async fn wait_for_edge(&mut self) -> CodexResult<()> {
@@ -78,9 +112,16 @@ impl Drop for PendingSpawn {
         let edge_write = self.edge_write.take();
         let close_spawn_edge = self.close_spawn_edge;
         let local_owner = matches!(self.owner, SpawnOwner::Local);
+        let graph_write = self.graph_write.take();
+        let graph_spawn = self.graph_spawn.take();
         drop(tokio::spawn(async move {
+            if let Some(write) = graph_write {
+                let _ = write.await;
+            }
+            let mut stopped = true;
             if let Some(thread) = state.remove_thread(&child).await {
                 if let Err(error) = thread.shutdown_and_wait().await {
+                    stopped = false;
                     teardown
                         .record_shutdown_failure("stop_child", CodexErrKind::from(&error).into());
                     warn!("failed to stop cancelled child spawn: {error}");
@@ -96,6 +137,11 @@ impl Drop for PendingSpawn {
                             warn!("failed to discard cancelled child spawn: {error}");
                         }
                     }
+                }
+            }
+            if stopped && let Some((parent, operation)) = graph_spawn {
+                if let Err(error) = parent.abort_spawn(operation, child.to_string()).await {
+                    warn!("could not reconcile cancelled task graph spawn {child}: {error}");
                 }
             }
             // A pending Open write must finish before cleanup writes Closed.

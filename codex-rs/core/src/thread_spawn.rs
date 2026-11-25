@@ -28,6 +28,7 @@ use codex_protocol::protocol::SubAgentSource;
 
 /// Child creation options; omitted overrides retain native MAv2 inheritance and role rules.
 pub struct ThreadCreateRequest {
+    pub task_graph_node: Option<codex_task_graph::SpawnNode>,
     pub task_name: String,
     /// `None` starts fresh; `FullHistory` uses native fork preparation.
     pub fork_mode: Option<SpawnAgentForkMode>,
@@ -37,6 +38,7 @@ pub struct ThreadCreateRequest {
 }
 
 pub(crate) struct ThreadSpawnRequest {
+    pub task_graph_node: Option<codex_task_graph::SpawnNode>,
     pub task_name: String,
     /// Explicit encoding: hosts normally provide plaintext; native tools can forward ciphertext.
     pub message: AgentMessage,
@@ -61,6 +63,7 @@ impl ThreadSpawnRequest {
         }
         Ok((
             ThreadCreateRequest {
+                task_graph_node: self.task_graph_node,
                 task_name: self.task_name,
                 fork_mode: self.fork_mode,
                 agent_type: self.agent_type,
@@ -100,6 +103,20 @@ pub(crate) async fn spawn(
     call_id: &str,
     request: ThreadSpawnRequest,
 ) -> Result<ThreadSpawnResult, ThreadSpawnError> {
+    if session
+        .services
+        .thread_extension_data
+        .get::<codex_task_graph::GraphRuntime>()
+        .is_some_and(|runtime| runtime.is_enabled())
+        && !session
+            .services
+            .agent_control
+            .supports_task_graph_assignments()
+    {
+        return Err(ThreadSpawnError::Preparation(
+            "this agent backend does not support Task Graph delegation".into(),
+        ));
+    }
     let (request, message) = request.into_parts()?;
     let (settings, task_name) = prepare(session, step_context, call_id, request).await?;
     let request = SpawnRequest {
@@ -129,6 +146,7 @@ pub(crate) async fn prepare(
 ) -> Result<(ChildSpawnSettings, AgentPath), ThreadSpawnError> {
     let turn = &step_context.turn;
     let ThreadCreateRequest {
+        task_graph_node,
         task_name,
         fork_mode,
         agent_type,
@@ -196,6 +214,8 @@ pub(crate) async fn prepare(
             config,
             source: spawn_source,
             options: SpawnAgentOptions {
+                task_graph_node,
+                task_graph_operation_id: Some(call_id.to_string()),
                 fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.to_string()),
                 fork_mode,
                 parent_thread_id: Some(session.thread_id),

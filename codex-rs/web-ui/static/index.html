@@ -13,7 +13,8 @@
         document.documentElement.dataset.theme = "light";
       }
     </script>
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/style.css?v=__CODEX_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/math.css?v=__CODEX_ASSET_VERSION__" />
   </head>
   <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -22,6 +23,9 @@
       <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
       <symbol id="icon-panel-right" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></symbol>
       <symbol id="icon-fork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9a6 6 0 0 1-6 6M6 9a6 6 0 0 0 6 6"/></symbol>
+      <symbol id="icon-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-4h14v4M12 12V8"/></symbol>
+      <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></symbol>
       <symbol id="icon-rewind" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2"/></symbol>
       <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></symbol>
       <symbol id="icon-archive" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM3 4h18v3H3zM9 11h6" /></symbol>
@@ -47,6 +51,7 @@
       <symbol id="icon-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a5 5 0 0 0-6.4 6.4L3 18a2.1 2.1 0 0 0 3 3l5.1-5.1a5 5 0 0 0 6.4-6.4L14 13l-3-3z" /></symbol>
       <symbol id="icon-sparkle" viewBox="0 0 24 24"><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3Zm7 12 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" /></symbol>
       <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></symbol>
+      <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
       <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 3 2.8 19h18.4L12 3Z" /><path d="M12 9v4m0 3h.01" /></symbol>
       <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3" /></symbol>
       <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></symbol>
@@ -68,8 +73,16 @@
         <div class="thread-section-heading"><span id="thread-section-label">PROJECTS</span><div><button id="hidden-projects" class="icon-button" title="Hidden projects" aria-label="Hidden projects"><svg class="ui-icon" aria-hidden="true"><use href="#icon-eye-off" /></svg><span id="hidden-projects-count" class="hidden-projects-count" hidden></span></button><button id="archive-view-toggle" class="icon-button" title="Show archived projects" aria-label="Show archived projects"><svg class="ui-icon" aria-hidden="true"><use href="#icon-archive" /></svg></button><button id="refresh-threads" class="icon-button" title="Refresh projects" aria-label="Refresh projects"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh" /></svg></button></div></div>
         <nav id="thread-list" class="thread-list" aria-label="Projects and sessions"></nav>
         <div class="sidebar-bottom">
+          <label class="graph-default-setting" title="Enable Task Graph for new sessions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-network" /></svg><span>Task graph</span><input id="graph-default-enabled" type="checkbox" aria-label="Task graph for new sessions" disabled /></label>
+          <small id="graph-default-status" class="graph-default-status" role="status"></small>
           <button class="account-row" id="account-button"><span class="account-avatar">C</span><span class="account-copy"><strong id="account-name">Codex account</strong><small id="account-plan">Loading account</small></span><span class="more-mark"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more" /></svg></span></button>
-          <div class="connection-state"><span class="status-dot" id="connection-dot"></span><span id="connection-label">Connecting</span><span class="connection-version" id="server-version"></span></div>
+          <div class="sidebar-footer">
+            <div class="connection-state"><span class="status-dot" id="connection-dot"></span><span id="connection-label">Connecting</span><span class="connection-version" id="server-version"></span></div>
+            <div class="sidebar-footer-actions" role="group" aria-label="Global controls">
+              <button class="icon-button" id="settings-button" title="Global settings" aria-label="Global settings"><svg class="ui-icon" aria-hidden="true"><use href="#icon-settings" /></svg></button>
+              <button class="icon-button theme-toggle" id="theme-toggle" title="Switch to dark theme" aria-label="Switch to dark theme" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#icon-moon" /></svg></button>
+            </div>
+          </div>
         </div>
       </aside>
       <button class="icon-button sidebar-reopen" id="sidebar-reopen" aria-label="Expand sidebar" title="Expand sidebar"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron-right" /></svg></button>
@@ -83,9 +96,9 @@
             <label class="select-control effort-control"><span>EFFORT</span><select id="effort-select" aria-label="Reasoning effort"><option value="">Default effort</option></select></label>
             <span class="topbar-divider"></span>
             <button class="icon-button" id="agents-toggle" title="Subagents" aria-label="Subagents" aria-expanded="false" aria-controls="agents-pane" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-agents" /></svg><span id="agents-count" class="agents-count" hidden></span></button>
+            <button class="icon-button" id="graph-toggle" title="Task graph" aria-label="Task graph" aria-controls="task-graph" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-network" /></svg></button>
             <button class="icon-button" id="message-index-toggle" title="User messages" aria-label="User messages" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-message" /></svg></button>
             <button class="icon-button" id="work-view-toggle" title="Expand all Working sections" aria-label="Expand all Working sections" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#icon-list" /></svg></button>
-            <button class="icon-button theme-toggle" id="theme-toggle" title="Switch to dark theme" aria-label="Switch to dark theme" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#icon-moon" /></svg></button>
             <button class="icon-button" id="diff-toggle" title="Show changes" aria-label="Show changes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-diff" /></svg></button>
             <button class="icon-button" id="fork-thread" title="Fork as new session" aria-label="Fork as new session" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-fork" /></svg></button>
             <button class="icon-button" id="thread-menu" title="Session actions" aria-label="Session actions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more" /></svg></button>
@@ -121,7 +134,7 @@
               <div class="composer-tools">
                 <button type="button" class="icon-button" id="attach-image" aria-label="Attach image" title="Attach image"><svg class="ui-icon" aria-hidden="true"><use href="#icon-image-plus" /></svg></button>
                 <input type="file" id="image-input" accept="image/*" multiple hidden />
-                <button type="button" class="tool-label" id="approval-policy-button" title="Approval policy"><svg class="ui-icon shield-mark" aria-hidden="true"><use href="#icon-shield" /></svg><span id="approval-policy-label">On request</span></button>
+                <button type="button" class="tool-label" id="approval-policy-button" title="Sandbox and approvals" aria-label="Sandbox and approvals"><svg class="ui-icon shield-mark" aria-hidden="true"><use href="#icon-shield" /></svg><span id="approval-policy-label">Server default</span></button>
                 <span class="composer-directory" id="composer-directory"></span>
               </div>
               <div class="composer-submit">
@@ -148,6 +161,7 @@
         <nav id="agents-tree" class="agents-tree" aria-label="Agent hierarchy"></nav>
         <nav id="agent-tabs" class="question-tabs" aria-label="Agent conversations" role="tablist"></nav>
         <div id="agent-selection" class="agent-selection" hidden><div><strong id="agent-selection-name"></strong><span id="agent-selection-meta"></span></div><button id="agent-ask-parent" class="icon-button" title="Ask parent about this agent" aria-label="Ask parent about this agent"><svg class="ui-icon" aria-hidden="true"><use href="#icon-message" /></svg></button><button id="agent-reconnect" class="icon-button" title="Reconnect agent" aria-label="Reconnect agent"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh" /></svg></button></div>
+        <details id="agent-task" class="agent-task" hidden><summary>Assigned task</summary><div id="agent-task-text"></div></details>
         <div id="agent-view-status" class="question-pane-status" role="status"></div>
         <iframe id="agent-frame" title="Agent conversation" hidden></iframe>
       </aside>
@@ -160,11 +174,17 @@
       </aside>
     </div>
     <div id="modal-root"></div>
+    <dialog id="task-graph" class="task-graph-dialog" aria-labelledby="graph-title">
+      <header class="graph-header"><div><strong id="graph-title">Task graph</strong><small id="graph-summary"></small></div><span id="graph-mode" class="graph-mode"></span><button id="graph-refresh" class="icon-button" title="Refresh graph" aria-label="Refresh graph"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh" /></svg></button><button id="graph-close" class="icon-button" title="Close graph" aria-label="Close graph"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close" /></svg></button></header>
+      <div id="graph-status" class="graph-status" role="status"></div>
+      <div class="graph-layout"><section class="graph-navigation"><div class="graph-filters"><input id="graph-search" type="search" placeholder="Search tasks" aria-label="Search tasks" /><select id="graph-filter" aria-label="Task state"><option value="">All states</option><option value="pending">Pending</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option><option value="skipped">Skipped</option><option value="deprecated">Deprecated</option></select></div><div class="graph-toolbar"><div class="graph-view-modes" role="group" aria-label="Task view"><button id="graph-view-canvas" class="icon-button" title="Graph view" aria-label="Graph view" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-network" /></svg></button><button id="graph-view-list" class="icon-button" title="List view" aria-label="List view" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#icon-list" /></svg></button></div><button id="graph-zoom-out" class="icon-button" title="Zoom out" aria-label="Zoom out"><svg class="ui-icon" aria-hidden="true"><use href="#icon-minus" /></svg></button><button id="graph-zoom-in" class="icon-button" title="Zoom in" aria-label="Zoom in"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus" /></svg></button><button id="graph-fit" class="icon-button" title="Fit graph" aria-label="Fit graph"><svg class="ui-icon" aria-hidden="true"><use href="#icon-fit" /></svg></button></div><div class="graph-canvas-wrap"><div id="graph-canvas" role="application" aria-label="Task node graph" tabindex="0"></div><div id="graph-canvas-empty" class="graph-canvas-empty" hidden></div></div><nav id="graph-tree" aria-label="Task hierarchy" hidden></nav></section><section id="graph-detail" class="graph-detail" aria-label="Task details"></section></div>
+    </dialog>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
-    <script src="/vendor.js" defer></script>
-    <script src="/diff-view.js" defer></script>
-    <script src="/transcript.js" defer></script>
-    <script src="/agents.js" defer></script>
-    <script src="/app.js" defer></script>
+    <script src="/vendor.js?v=__CODEX_ASSET_VERSION__" defer></script>
+    <script src="/diff-view.js?v=__CODEX_ASSET_VERSION__" defer></script>
+    <script src="/transcript.js?v=__CODEX_ASSET_VERSION__" defer></script>
+    <script src="/agents.js?v=__CODEX_ASSET_VERSION__" defer></script>
+    <script src="/graph.js?v=__CODEX_ASSET_VERSION__" defer></script>
+    <script src="/app.js?v=__CODEX_ASSET_VERSION__" defer></script>
   </body>
 </html>

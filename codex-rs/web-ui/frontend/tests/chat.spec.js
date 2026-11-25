@@ -25,7 +25,7 @@ async function setup(page) {
       }
       return route.fulfill({ json: branches });
     }
-    if (!['index.html', 'app.js', 'agents.js', 'transcript.js', 'diff-view.js', 'vendor.js', 'style.css'].includes(name)) return route.fulfill({ status: 404, body: '' });
+    if (!['index.html', 'app.js', 'agents.js', 'graph.js', 'transcript.js', 'diff-view.js', 'vendor.js', 'style.css', 'math.css'].includes(name)) return route.fulfill({ status: 404, body: '' });
     const body = await readFile(new URL(`../../static/${name}`, import.meta.url));
     await route.fulfill({ body, contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html' });
   });
@@ -43,13 +43,26 @@ async function setup(page) {
     };
     window.top.mockBackend ||= JSON.parse(sessionStorage.getItem('mockBackend') || 'null') || { histories: { a: turns, b: [] }, forks: [] };
     const { histories, forks } = window.top.mockBackend;
+    const permissionSettings = window.top.mockBackend.permissionSettings ||= {};
+    const settingsFor = id => permissionSettings[id] ||= { approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false }, activePermissionProfile: { id: ':workspace' } };
+    const selectPermissions = (settings, params) => {
+      if (params.permissions) {
+        settings.activePermissionProfile = { id: params.permissions };
+        settings.sandboxPolicy = { type: ({ ':read-only': 'readOnly', ':workspace': 'workspaceWrite', ':danger-full-access': 'dangerFullAccess' })[params.permissions] };
+      }
+      if (params.approvalPolicy) settings.approvalPolicy = params.approvalPolicy;
+      return settings;
+    };
     class MockSocket extends EventTarget {
       constructor() {
         super(); this.readyState = 1; window.mockSocket = this;
         this.requests = []; this.held = [];
         setTimeout(() => this.dispatchEvent(new Event('open')), 0);
       }
-      emit(method, params) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ method, params }) })); }
+      emit(method, params) {
+        if (method === 'thread/settings/updated') permissionSettings[params.threadId] = params.threadSettings;
+        this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ method, params }) }));
+      }
       reply(request, result, error) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: request.id, result, error }) })); }
       send(raw) {
         const request = JSON.parse(raw);
@@ -59,6 +72,8 @@ async function setup(page) {
         if (window.mockHoldMethods?.includes(request.method)) { this.held.push(request); return; }
         if (['turn/start', 'turn/steer', 'turn/interrupt'].includes(request.method)) { this.held.push(request); return; }
         let result = {};
+        if (request.method === 'config/read') result = { config: { features: { task_graph: Boolean(window.top.mockTaskGraphDefault) }, developer_instructions: window.mockDeveloperInstructions ?? null } };
+        if (request.method === 'config/batchWrite') window.top.mockTaskGraphDefault = request.params.edits.find(edit => edit.keyPath === 'features.task_graph')?.value;
         if (request.method === 'account/read') result = window.mockAccountResponse || { account: null, requiresOpenaiAuth: false };
         if (request.method === 'configRequirements/read') result = { requirements: window.mockLoginRequirements || null };
         if (request.method === 'account/login/start') {
@@ -72,7 +87,7 @@ async function setup(page) {
         if (request.method === 'thread/loaded/list') result = { data: forks.map(row => row.id) };
         if (request.method === 'thread/list' && window.mockListPages) result = window.mockListPages[request.params.cursor || 'first'] || { data: [] };
         if (request.method === 'thread/list' && request.params.cwd) result = { data: (window.mockDirectoryThreads || [thread('a'), thread('b')]).filter(row => row.cwd === request.params.cwd) };
-        if (request.method === 'thread/list' && request.params.sourceKinds?.includes('subAgentThreadSpawn')) {
+        if (request.method === 'thread/list' && (request.params.ancestorThreadId || request.params.sourceKinds?.includes('subAgentThreadSpawn'))) {
           if (window.top.mockAgentRejectAncestor && request.params.ancestorThreadId) return queueMicrotask(() => this.reply(request, null, { message: 'unknown field ancestorThreadId' }));
           if (window.top.mockAgentListError) return queueMicrotask(() => this.reply(request, null, { message: window.top.mockAgentListError }));
           result = window.top.mockAgentPages?.[`${request.params.archived ? 'archived' : 'active'}:${request.params.cursor || 'first'}`]
@@ -141,6 +156,31 @@ async function setup(page) {
           const end = Math.min(all.length, start + (request.params.limit || 100));
           result = { data: all.slice(start, end), nextCursor: end < all.length ? String(end) : null };
         }
+        if (request.method === 'thread/taskGraph') {
+          const graph = window.mockGraph || { nodes: [], revision: 1, enabled: false };
+          const args = request.params.request;
+          const offset = args.offset || 0;
+          const limit = Math.min(args.limit || 100, 100);
+          if (args.op === 'read' && args.id) result = { result: graph.nodes.find(node => node.id === args.id) };
+          else if (args.op === 'results') {
+            const results = (graph.results || []).filter(row => row.node_id === args.node_id);
+            result = { result: { results: results.slice(offset, offset + limit), next_offset: offset + limit < results.length ? offset + limit : null, total: results.length, revision: graph.revision } };
+          } else if (args.op === 'result') result = { result: graph.results.find(row => row.id === args.result_id) };
+          else if (args.op === 'section') result = { result: { text: 'Saved article summary', next_offset: offset ? null : 21 } };
+          else result = { result: { ...graph, total_nodes: graph.nodes.length, nodes: graph.nodes.slice(offset, offset + limit), next_offset: offset + limit < graph.nodes.length ? offset + limit : null } };
+        }
+        if (request.method === 'thread/settings/update') {
+          const settings = selectPermissions(settingsFor(request.params.threadId), request.params);
+          const notification = { threadId: request.params.threadId, threadSettings: { ...settings } };
+          if (window.mockHoldPermissionConfirmation) window.mockPendingPermissions = notification;
+          else queueMicrotask(() => this.emit('thread/settings/updated', notification));
+        }
+        if (['thread/resume', 'thread/start'].includes(request.method)) {
+          const settings = request.method === 'thread/start'
+            ? selectPermissions(settingsFor(result.thread.id), request.params)
+            : settingsFor(result.thread.id);
+          Object.assign(result, { approvalPolicy: settings.approvalPolicy, sandbox: settings.sandboxPolicy, activePermissionProfile: settings.activePermissionProfile });
+        }
         sessionStorage.setItem('mockBackend', JSON.stringify(window.top.mockBackend));
         queueMicrotask(() => this.reply(request, result));
       }
@@ -182,6 +222,237 @@ async function seedAgents(page) {
   });
 }
 
+test('permissions presets update sandbox and approvals together and survive resume', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { window.mockHoldPermissionConfirmation = true; });
+  await page.locator('#approval-policy-button').click();
+  await page.locator('[data-permission-preset=":danger-full-access"]').click();
+  await expect(page.locator('#permission-profile')).toHaveValue(':danger-full-access');
+  await expect(page.locator('#permission-approval')).toHaveValue('never');
+  await page.screenshot({ path: testInfo.outputPath('permissions.png') });
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#permissions-form [type="submit"]')).toHaveText('Applying…');
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  const update = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'thread/settings/update'));
+  expect(update.params).toEqual({ threadId: 'a', permissions: ':danger-full-access', approvalPolicy: 'never' });
+  await page.evaluate(() => {
+    mockSocket.emit('thread/settings/updated', mockPendingPermissions);
+    window.mockHoldPermissionConfirmation = false;
+  });
+  await expect(page.locator('#permissions-form')).toHaveCount(0);
+  await expect(page.locator('#approval-policy-label')).toHaveText('Full Access');
+  await page.reload();
+  await page.locator('[data-thread-id="a"]').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Full Access');
+  for (const [profile, label] of [[':read-only', 'Read Only'], [':workspace', 'Default']]) {
+    await page.locator('#approval-policy-button').click();
+    await page.locator(`[data-permission-preset="${profile}"]`).click();
+    await page.locator('#permissions-form [type="submit"]').click();
+    await expect(page.locator('#approval-policy-label')).toHaveText(label);
+  }
+  expect(await page.evaluate(() => localStorage.getItem('codex.web.permissions'))).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('approval-only changes keep the existing sandbox and custom profile', async ({ page }) => {
+  const errors = await setup(page);
+  await emit(page, 'thread/settings/updated', { threadSettings: { approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/extra'], networkAccess: true }, activePermissionProfile: { id: 'custom-profile' } } });
+  await page.locator('#approval-policy-button').click();
+  await expect(page.locator('#permission-profile')).toHaveValue('');
+  await page.locator('#permission-approval').selectOption('never');
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#permissions-form')).toHaveCount(0);
+  const update = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'thread/settings/update'));
+  expect(update.params).toEqual({ threadId: 'a', approvalPolicy: 'never' });
+  expect(errors).toEqual([]);
+});
+
+test('permissions rejection and disconnect preserve confirmed values', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { window.mockErrors = { 'thread/settings/update': 'Full Access is disallowed by server requirements' }; });
+  await page.locator('#approval-policy-button').click();
+  await page.locator('[data-permission-preset=":danger-full-access"]').click();
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#permission-error')).toContainText('disallowed');
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  expect(await page.evaluate(() => localStorage.getItem('codex.web.permissions'))).toBeNull();
+  await page.evaluate(() => { window.mockErrors = {}; window.mockHoldPermissionConfirmation = true; });
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#permissions-form [type="submit"]')).toHaveText('Applying…');
+  await page.evaluate(() => mockSocket.close());
+  await expect(page.locator('#permission-error')).toContainText('Disconnected');
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  expect(errors).toEqual([]);
+});
+
+test('new session permissions are browser defaults and can be reset', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => clearActiveThread());
+  await page.locator('#approval-policy-button').click();
+  await page.locator('[data-permission-preset=":danger-full-access"]').click();
+  await page.locator('#permissions-form [type="submit"]').click();
+  expect(await page.evaluate(() => localStorage.getItem('codex.web.permissions'))).toBe(':danger-full-access');
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/settings/update'))).toHaveLength(0);
+  await page.locator('#workspace-path').fill('/workspace/full-access');
+  await page.locator('#start-workspace').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Full Access');
+  const start = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'thread/start'));
+  expect(start.params.permissions).toBe(':danger-full-access');
+  expect(start.params.approvalPolicy).toBe('never');
+  await page.locator('[data-thread-id="a"]').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  await page.evaluate(() => clearActiveThread());
+  await page.locator('#approval-policy-button').click();
+  await page.locator('#permission-profile').selectOption('');
+  await page.locator('#permission-approval').selectOption('');
+  await page.locator('#permissions-form [type="submit"]').click();
+  await page.locator('#workspace-path').fill('/workspace/server-default');
+  await page.locator('#start-workspace').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  const lastStart = await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/start').at(-1));
+  expect(lastStart.params).not.toHaveProperty('permissions');
+  expect(lastStart.params).not.toHaveProperty('approvalPolicy');
+  expect(errors).toEqual([]);
+});
+
+test('permissions notification from another session does not replace current settings', async ({ page }) => {
+  const errors = await setup(page);
+  await emit(page, 'thread/settings/updated', { threadId: 'b', threadSettings: { approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' }, activePermissionProfile: { id: ':danger-full-access' } } });
+  await expect(page.locator('#approval-policy-label')).toHaveText('Default');
+  await emit(page, 'thread/settings/updated', { threadSettings: { approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' }, activePermissionProfile: { id: ':danger-full-access' } } });
+  await expect(page.locator('#approval-policy-label')).toHaveText('Full Access');
+  expect(errors).toEqual([]);
+});
+
+test('permissions sandbox can change independently of approvals', async ({ page }) => {
+  const errors = await setup(page);
+  await page.locator('#approval-policy-button').click();
+  await page.locator('#permission-profile').selectOption(':read-only');
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Read Only');
+  const update = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'thread/settings/update'));
+  expect(update.params).toEqual({ threadId: 'a', permissions: ':read-only' });
+  await page.locator('#approval-policy-button').click();
+  await page.locator('#permission-approval').selectOption('never');
+  await page.locator('#permissions-form [type="submit"]').click();
+  await expect(page.locator('#approval-policy-label')).toHaveText('Read Only · Never ask');
+  expect(errors).toEqual([]);
+});
+
+test('permissions dialog fits mobile and disables edits for parent-managed agents', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#approval-policy-button').click();
+  await expect(page.locator('#permission-profile')).toBeInViewport();
+  await expect(page.locator('#permissions-form [type="submit"]')).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('permissions-mobile.png') });
+  await page.locator('#permissions-form [data-close-dialog]').click();
+  await page.evaluate(() => {
+    state.activeThread.historyReadOnly = true;
+  });
+  await page.locator('#approval-policy-button').click();
+  await expect(page.locator('#permission-profile')).toBeDisabled();
+  await expect(page.locator('#permissions-form [type="submit"]')).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+for (const viewport of [{ width: 1360, height: 900 }, { width: 390, height: 700 }]) {
+  test(`directory picker keeps its layout stable during searches (${viewport.width})`, async ({ page }, testInfo) => {
+    const errors = await setup(page);
+    await page.setViewportSize(viewport);
+    await page.route('**/api/directories?**', async route => {
+      const prefix = new URL(route.request().url()).searchParams.get('prefix');
+      await new Promise(resolve => setTimeout(resolve, 220));
+      await route.fulfill({ json: { directories: prefix?.startsWith('z') ? [] : Array.from({ length: 16 }, (_, index) => `alpha-${index}`) } });
+    });
+    await page.evaluate(() => document.querySelector('#new-thread').click());
+    const input = page.locator('#dialog-cwd');
+    const list = page.locator('#dialog-directory-suggestions');
+    await expect(list.locator('.directory-option')).toHaveCount(16);
+    await page.screenshot({ path: testInfo.outputPath('directory-picker.png') });
+    const original = await input.boundingBox();
+    await page.evaluate(() => {
+      window.directoryFrames = [];
+      window.trackDirectoryFrames = true;
+      const track = () => {
+        if (!window.trackDirectoryFrames) return;
+        const input = document.querySelector('#dialog-cwd');
+        const list = document.querySelector('#dialog-directory-suggestions');
+        const dialog = input.closest('dialog');
+        const rect = element => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        window.directoryFrames.push({ input: rect(input), list: rect(list), dialog: rect(dialog), hidden: list.hidden, loading: list.textContent.includes('Loading directories') });
+        requestAnimationFrame(track);
+      };
+      track();
+    });
+    await input.fill('/a');
+    await expect(list).toHaveAttribute('aria-busy', 'true');
+    await expect(list.locator('.directory-option')).toHaveCount(16);
+    await expect(list.locator('strong').first()).toHaveText('a');
+    await expect(list).not.toHaveAttribute('aria-busy', 'true');
+    await input.fill('/z');
+    await expect(list).toContainText('No matching directories');
+    const sameResult = await list.locator('.directory-empty').elementHandle();
+    await input.fill('/zz');
+    await expect(list).toHaveAttribute('aria-busy', 'true');
+    await expect(list).not.toHaveAttribute('aria-busy', 'true');
+    expect(await sameResult.evaluate(element => element.isConnected)).toBe(true);
+    const frames = await page.evaluate(() => {
+      window.trackDirectoryFrames = false;
+      return window.directoryFrames;
+    });
+    expect(frames.length).toBeGreaterThan(5);
+    for (const frame of frames) {
+      expect(frame.hidden).toBe(false);
+      expect(frame.loading).toBe(false);
+      expect(Math.abs(frame.input.y - original.y)).toBeLessThan(1);
+      expect(Math.abs(frame.list.height - frames[0].list.height)).toBeLessThan(1);
+      expect(Math.abs(frame.dialog.height - frames[0].dialog.height)).toBeLessThan(1);
+    }
+    await expect(input).toBeFocused();
+    await expect(page.locator('#new-thread-form button[type="submit"]')).toBeInViewport();
+    expect(errors).toEqual([]);
+  });
+}
+
+test('directory picker cancels pending searches on Escape and only enters a directory with a slash', async ({ page }) => {
+  const errors = await setup(page);
+  const queries = [];
+  await page.route('**/api/directories?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    queries.push({ path: query.get('path'), prefix: query.get('prefix') });
+    await new Promise(resolve => setTimeout(resolve, 180));
+    await route.fulfill({ json: { directories: query.get('prefix') === 't' ? ['t', 'tmp'] : ['t', 'tmp', 'usr'] } });
+  });
+  await page.locator('#new-thread').click();
+  const input = page.locator('#dialog-cwd');
+  const list = page.locator('#dialog-directory-suggestions');
+  await input.fill('/');
+  await expect(list.locator('.directory-option')).toHaveCount(3);
+  await input.press('ArrowDown');
+  await input.fill('/t');
+  await expect(input).not.toHaveAttribute('aria-activedescendant');
+  await expect(list.locator('.directory-option')).toHaveCount(2);
+  expect(queries.at(-1)).toEqual({ path: '/', prefix: 't' });
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(input).toHaveValue('/t/');
+  await expect(list.locator('.directory-option')).toHaveCount(3);
+  expect(queries.at(-1)).toEqual({ path: '/t/', prefix: '' });
+  await input.fill('/tmp');
+  await page.waitForRequest('**/api/directories?path=%2F&prefix=tmp');
+  await input.press('Escape');
+  await expect(list).toBeHidden();
+  await page.waitForTimeout(350);
+  await expect(list).toBeHidden();
+  await expect(page.locator('#new-thread-form')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('Agents discovers paginated descendants and keeps them out of ordinary sessions', async ({ page }) => {
   const errors = await setup(page);
   await seedAgents(page);
@@ -200,7 +471,7 @@ test('Agents discovers paginated descendants and keeps them out of ordinary sess
   await expect(page.locator('#agents-count')).toHaveText('4');
   await expect(page.locator('#thread-list')).not.toContainText('Atlas');
   const requests = await page.evaluate(() => mockSocket.requests);
-  expect(requests.filter(request => request.method === 'thread/list' && request.params.sourceKinds).some(request => request.params.cursor === 'agents-page-2')).toBe(true);
+  expect(requests.filter(request => request.method === 'thread/list' && request.params.ancestorThreadId).some(request => request.params.cursor === 'agents-page-2')).toBe(true);
   expect(requests.filter(request => request.method === 'thread/resume' && request.params.threadId.startsWith('agent-'))).toHaveLength(0);
   expect(requests.filter(request => request.method === 'thread/fork')).toHaveLength(0);
   expect(errors).toEqual([]);
@@ -233,6 +504,73 @@ test('Agents opens real child conversations and streams tools and thinking witho
   expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/fork'))).toHaveLength(0);
   await page.screenshot({ path: testInfo.outputPath('agents-desktop.png') });
   expect(errors).toEqual([]);
+});
+
+test('global Working view stays synchronized with agent tabs and streamed work', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await seedAgents(page);
+  await page.locator('#agents-toggle').click();
+  await page.locator('#agents-tree [data-agent-id="agent-1"]').click();
+  const child = page.frameLocator('#agent-frame');
+  const work = child.locator('[data-work-turn="agent-1-turn"]');
+  await expect(work).not.toHaveAttribute('open', '');
+  await page.locator('#work-view-toggle').click();
+  await expect(child.locator('#work-view-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(work).toHaveAttribute('open', '');
+  await expect(child.locator('.chat-reasoning')).toContainText('Inspect the implementation');
+  await expect(child.locator('.chat-tool-details')).not.toHaveAttribute('open', '');
+  const frame = page.frames().find(frame => frame.url().includes('pane=agent'));
+  await frame.evaluate(() => {
+    mockSocket.emit('turn/started', { threadId: 'agent-1', turn: { id: 'agent-expanded-live', status: 'inProgress', items: [] } });
+    mockSocket.emit('item/started', { threadId: 'agent-1', turnId: 'agent-expanded-live', item: { id: 'agent-expanded-reason', type: 'reasoning', summary: ['Live child reasoning'] } });
+  });
+  await expect(child.locator('[data-work-turn="agent-expanded-live"]')).toHaveAttribute('open', '');
+  await expect(child.locator('[data-entry="agent-expanded-reason"]')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('agents-working-expanded-desktop.png'), animations: 'disabled' });
+  await page.locator('#work-view-toggle').click();
+  await expect(work).not.toHaveAttribute('open', '');
+  await expect(child.locator('[data-work-turn="agent-expanded-live"]')).not.toHaveAttribute('open', '');
+  await child.locator('#work-view-toggle').click();
+  await expect(page.locator('#work-view-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(work).toHaveAttribute('open', '');
+  await page.locator('#agents-tree [data-agent-id="agent-3"]').click();
+  await expect(child.locator('[data-work-turn="agent-3-turn"]')).toHaveAttribute('open', '');
+  await expect(child.locator('.chat-reasoning')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath('agents-working-expanded-mobile.png'), animations: 'disabled' });
+  await child.locator('#work-view-toggle').click();
+  await expect(child.locator('[data-work-turn="agent-3-turn"]')).not.toHaveAttribute('open', '');
+  await expect(child.locator('#work-view-toggle')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#work-view-toggle')).toHaveAttribute('aria-pressed', 'false');
+  expect(errors).toEqual([]);
+});
+
+test('global Working view hydrates lazy agent activity without duplicate requests', async ({ page }) => {
+  await setup(page);
+  await seedAgents(page);
+  await page.addInitScript(() => {
+    window.mockHonorItemsView = true;
+    window.mockHoldMethods = ['thread/items/list'];
+  });
+  await page.locator('#agents-toggle').click();
+  await page.locator('#agents-tree [data-agent-id="agent-1"]').click();
+  const child = page.frameLocator('#agent-frame');
+  await expect(child.locator('.chat-assistant')).toContainText('Atlas result');
+  const frame = page.frames().find(frame => frame.url().includes('pane=agent'));
+  await page.locator('#work-view-toggle').click();
+  await expect(child.locator('[data-work-turn="agent-1-turn"]')).toHaveAttribute('open', '');
+  await expect(child.locator('.chat-work-loading')).toBeVisible();
+  await expect.poll(() => frame.evaluate(() => mockSocket.held.filter(request => request.method === 'thread/items/list' && request.params.turnId === 'agent-1-turn').length)).toBe(1);
+  await frame.evaluate(() => {
+    const request = mockSocket.held.find(request => request.method === 'thread/items/list' && request.params.turnId === 'agent-1-turn');
+    const turn = window.top.mockBackend.histories['agent-1'][0];
+    mockSocket.reply(request, { data: turn.items.map(item => ({ turnId: turn.id, item })), nextCursor: null });
+  });
+  await expect(child.locator('.chat-work-loading')).toHaveCount(0);
+  await expect(child.locator('.chat-reasoning')).toBeVisible();
+  await expect(child.locator('[data-entry="agent-1-tool"]')).toBeVisible();
+  await expect(child.locator('.chat-tool-details')).not.toHaveAttribute('open', '');
+  expect(await frame.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/items/list' && request.params.turnId === 'agent-1-turn').length)).toBe(1);
 });
 
 test('Agents tabs preserve drafts and closing a tab only releases its viewer', async ({ page }) => {
@@ -408,6 +746,236 @@ test('Agents opens from a spawn record and its command without creating a fork',
   await send(page, '/agents');
   await expect(page.locator('#agents-pane')).toBeVisible();
   expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/fork'))).toHaveLength(0);
+});
+
+test('Agents discovers four nested V2 agents without relying on source filters or loaded activity', async ({ page }) => {
+  await setup(page);
+  await seedAgents(page);
+  await page.locator('#agents-toggle').click();
+  await expect(page.locator('#agents-tree .agent-row')).toHaveCount(4);
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/list' && request.params.ancestorThreadId).every(request => !request.params.sourceKinds && request.params.modelProviders.length === 0))).toBe(true);
+  await emit(page, 'turn/started', { turn: { id: 'v2-turn', status: 'inProgress', items: [
+    { id: 'v2-start', type: 'subAgentActivity', kind: 'started', agentThreadId: 'agent-2', agentPath: '/root/review', prompt: 'Review the task graph ownership rules.', model: 'test-model', reasoningEffort: 'high' },
+  ] } });
+  await page.locator('#agents-tree [data-agent-id="agent-2"]').click();
+  await page.locator('#agent-task > summary').click();
+  await expect(page.locator('#agent-task-text')).toHaveText('Review the task graph ownership rules.');
+  await page.locator('#close-agents').click();
+  await page.locator('#work-view-toggle').click();
+  await page.locator('[data-entry="v2-start"] .chat-tool-details > summary').click();
+  await expect(page.locator('[data-entry="v2-start"]')).toContainText('Review the task graph ownership rules.');
+  await emit(page, 'item/completed', { item: { id: 'v2-parent-start', type: 'subAgentActivity', kind: 'started', agentThreadId: 'agent-1', agentPath: '/root/a' } });
+  await expect(page.locator('[data-entry="v2-parent-start"] > article > details > summary')).toContainText('1 subagent');
+  await page.locator('[data-entry="v2-parent-start"] > article > details > summary').click();
+  await expect(page.locator('[data-entry="v2-parent-start"] [data-agent-open="agent-3"]')).toHaveCount(1);
+});
+
+test('Agents distinguishes unavailable task text from a missing task assignment', async ({ page }) => {
+  await setup(page);
+  await seedAgents(page);
+  await emit(page, 'turn/started', { turn: { id: 'native-turn', status: 'inProgress', items: [
+    { id: 'native-start', type: 'subAgentActivity', kind: 'started', agentThreadId: 'agent-1', agentPath: '/root/a', model: 'test-model', reasoningEffort: 'high' },
+  ] } });
+  await page.locator('#work-view-toggle').click();
+  const record = page.locator('[data-entry="native-start"]');
+  await record.locator('.chat-tool-details > summary').click();
+  await expect(record).toContainText('No readable task text is available locally. Native agent messages may arrive encrypted.');
+  await expect(record).not.toContainText('The saved event does not contain a task description.');
+  await record.locator('[data-agent-open="agent-1"]').click();
+  await page.locator('#agent-task > summary').click();
+  await expect(page.locator('#agent-task-text')).toHaveText('No readable task text is available locally. Native agent messages may arrive encrypted.');
+  await emit(page, 'item/completed', { item: { id: 'native-start', type: 'subAgentActivity', kind: 'started', agentThreadId: 'agent-1', agentPath: '/root/a', prompt: 'A readable task provided by the backend.' } });
+  await expect(page.locator('#agent-task-text')).toHaveText('A readable task provided by the backend.');
+  await expect(record).toContainText('A readable task provided by the backend.');
+  await expect(record).not.toContainText('may arrive encrypted');
+});
+
+test('Task graph wheel zoom is faster while buttons and zoom limits stay unchanged', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    window.mockGraph = { enabled: true, revision: 1, nodes: [
+      { id: 'phase', title: 'Phase', parent: null, status: 'in_progress', version: 1 },
+    ] };
+  });
+  await page.locator('#graph-toggle').click();
+  await expect(page.locator('#graph-canvas canvas').first()).toBeVisible();
+  await page.evaluate(() => { graphView.cy.zoom(1); });
+  await page.locator('#graph-canvas').hover();
+  await page.mouse.wheel(0, -5);
+  const wheelZoom = Math.pow(10, 5 / 250 * 1);
+  await expect.poll(() => page.evaluate(() => graphView.cy.zoom())).toBeCloseTo(wheelZoom, 5);
+  await page.locator('#graph-zoom-in').click();
+  expect(await page.evaluate(() => graphView.cy.zoom())).toBeCloseTo(wheelZoom * 1.25, 5);
+  await page.locator('#graph-zoom-out').click();
+  expect(await page.evaluate(() => graphView.cy.zoom())).toBeCloseTo(wheelZoom, 5);
+  await page.evaluate(() => { graphView.cy.zoom(graphView.cy.maxZoom()); });
+  await page.locator('#graph-canvas').hover();
+  await page.mouse.wheel(0, -5);
+  expect(await page.evaluate(() => graphView.cy.zoom())).toBeLessThanOrEqual(2.5);
+});
+
+test('Task graph shows hierarchy, ownership, details and lazy saved results without losing expansions', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.evaluate(() => {
+    window.mockGraph = { enabled: true, revision: 4, nodes: [
+      { id: 'root', title: 'Summarize articles', parent: null, position: 0, status: 'in_progress', version: 1, visibility: 'macro', owner: 'a', summary: 'Read each source once.' },
+      { id: 'article', title: 'Article one', parent: 'root', position: 0, status: 'done', version: 2, visibility: 'detail', owner: 'agent-1', summary: 'Complete and validated.', assignment: { state: 'completed', child_thread_id: 'agent-1' } },
+      { id: 'failed', title: 'Missing source', parent: 'root', position: 1, status: 'failed', version: 1, visibility: 'detail', needs_review: true },
+    ], results: [{ id: 'result-1', node_id: 'article', title: 'Article summary', status: 'done', version: 1, published_version: 1, summary: 'Completed source.', key: { canonical_source_id: 'article://1' }, sections: { summary: { bytes: 42 } } }] };
+  });
+  await page.locator('#graph-toggle').click();
+  await expect(page.locator('#graph-tree [data-node]')).toHaveCount(3);
+  await expect(page.locator('#graph-summary')).toContainText('3 tasks · 1 done');
+  await expect(page.locator('#graph-canvas canvas').first()).toBeVisible();
+  await page.evaluate(() => { graphView.cy.zoom(1); graphView.cy.center(graphView.cy.getElementById('node:article')); });
+  const position = await page.evaluate(() => graphView.cy.getElementById('node:article').renderedPosition());
+  await page.locator('#graph-canvas').click({ position });
+  await expect(page.locator('#graph-detail')).toContainText('Complete and validated.');
+  await expect(page.locator('#graph-detail')).toContainText('agent-1');
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/taskGraph' && request.params.request.op === 'section'))).toHaveLength(0);
+  await page.locator('[data-result="result-1"] > summary').click();
+  await page.locator('[data-section="summary"] > summary').click();
+  await expect(page.locator('.graph-section pre')).toHaveText('Saved article summary');
+  await page.locator('#graph-refresh').click();
+  await expect(page.locator('[data-result="result-1"]')).toHaveAttribute('open', '');
+  await expect(page.locator('[data-section="summary"]')).toHaveAttribute('open', '');
+  await page.evaluate(() => { mockGraph.revision += 1; mockGraph.nodes[2].status = 'blocked'; });
+  await page.locator('#graph-refresh').click();
+  await expect(page.locator('#graph-summary')).toContainText('Revision 5');
+  await expect(page.locator('[data-section="summary"]')).toHaveAttribute('open', '');
+  await page.locator('[data-section-more]').click();
+  await expect(page.locator('.graph-section pre')).toHaveText('Saved article summarySaved article summary');
+  const initialZoom = await page.evaluate(() => graphView.cy.zoom());
+  await page.locator('#graph-zoom-in').click();
+  expect(await page.evaluate(() => graphView.cy.zoom())).toBeGreaterThan(initialZoom);
+  const viewport = await page.evaluate(() => ({ pan: graphView.cy.pan(), zoom: graphView.cy.zoom(), position: graphView.cy.getElementById('node:article').position() }));
+  await page.locator('#graph-refresh').click();
+  await expect(page.locator('#graph-refresh')).toBeEnabled();
+  expect(await page.evaluate(() => ({ pan: graphView.cy.pan(), zoom: graphView.cy.zoom(), position: graphView.cy.getElementById('node:article').position() }))).toEqual(viewport);
+  await page.locator('#graph-fit').click();
+  expect(await page.evaluate(() => graphView.cy.edges().length)).toBe(2);
+  await expect.poll(() => page.locator('#graph-canvas canvas').evaluateAll(canvases => canvases.reduce((painted, canvas) => {
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let index = 3; index < pixels.length; index += 4) if (pixels[index] > 0) painted += 1;
+    return painted;
+  }, 0))).toBeGreaterThan(100);
+  await page.screenshot({ path: testInfo.outputPath('graph-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#graph-canvas')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const bounds = graphView.cy.nodes().renderedBoundingBox();
+    return bounds.x1 >= 0 && bounds.y1 >= 0 && bounds.x2 <= graphView.cy.width() && bounds.y2 <= graphView.cy.height();
+  })).toBe(true);
+  expect(await page.locator('#task-graph').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('graph-mobile.png') });
+  await page.locator('#graph-filter').selectOption('failed');
+  await expect(page.locator('#graph-canvas-empty')).toHaveText('No matching tasks.');
+  expect(errors).toEqual([]);
+});
+
+test('Task graph loads all title pages, handles errors and never keeps stale session details', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    window.mockGraph = { enabled: false, revision: 1, nodes: Array.from({ length: 205 }, (_, index) => ({ id: `node-${index}`, title: `Task ${index}`, parent: null, position: index, status: 'pending', version: 1 })) };
+  });
+  await send(page, '/graph');
+  await expect(page.locator('#graph-tree [data-node]')).toHaveCount(205);
+  await expect(page.locator('#graph-mode')).toHaveText('Not enabled');
+  await page.locator('#graph-search').fill('Task 204');
+  await expect(page.locator('#graph-tree [data-node]')).toHaveCount(1);
+  await page.locator('#graph-view-list').click();
+  await page.locator('[data-node="node-204"]').click();
+  await expect(page.locator('#graph-detail h2')).toHaveText('Task 204');
+  await page.locator('#graph-close').click();
+  await page.locator('[data-thread-id="b"]').click();
+  await page.evaluate(() => { window.mockErrors = { 'thread/taskGraph': 'Method not found' }; });
+  await page.locator('#graph-toggle').click();
+  await expect(page.locator('#graph-status')).toContainText('Task graph unavailable');
+  await expect(page.locator('#graph-detail')).not.toContainText('Task 204');
+  await expect(page.locator('#graph-enabled')).toHaveCount(0);
+});
+
+test('Task graph default writes global config without changing the selected session', async ({ page }) => {
+  await setup(page);
+  const toggle = page.locator('#graph-default-enabled');
+  await expect(toggle).toBeEnabled();
+  await toggle.check();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toBeChecked();
+  const writes = await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'config/batchWrite'));
+  expect(writes.at(-1).params).toEqual({ edits: [{ keyPath: 'features.task_graph', value: true, mergeStrategy: 'replace' }], reloadUserConfig: false });
+  await page.locator('#graph-toggle').click();
+  await expect(page.locator('#graph-mode')).toHaveText('Not enabled');
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/taskGraph' && request.params.request.op === 'configure'))).toHaveLength(0);
+  await page.locator('#graph-close').click();
+  await page.evaluate(() => { window.mockErrors = { 'config/batchWrite': 'Config is read-only' }; });
+  await toggle.click();
+  await expect(page.locator('#graph-default-status')).toHaveText('Config is read-only');
+  await expect(toggle).toBeChecked();
+});
+
+test('Task graph has a distinct icon and global controls share the connection footer below the account', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await expect(page.locator('#graph-toggle use')).toHaveAttribute('href', '#icon-network');
+  await expect(page.locator('#fork-thread use')).toHaveAttribute('href', '#icon-fork');
+  await expect(page.locator('.topbar #theme-toggle')).toHaveCount(0);
+  const theme = page.locator('.sidebar-bottom #theme-toggle');
+  await expect(theme).toBeVisible();
+  await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(theme).toHaveAttribute('title', 'Switch to light theme');
+  const checkFooterLayout = async () => {
+    const bounds = await page.evaluate(() => {
+      const account = document.querySelector('#account-button').getBoundingClientRect();
+      const footer = document.querySelector('.sidebar-footer').getBoundingClientRect();
+      const settings = document.querySelector('#settings-button').getBoundingClientRect();
+      const theme = document.querySelector('#theme-toggle').getBoundingClientRect();
+      const connection = document.querySelector('.connection-state').getBoundingClientRect();
+      return { accountBottom: account.bottom, footerTop: footer.top, footerRight: footer.right, settingsTop: settings.top, settingsRight: settings.right, themeTop: theme.top, themeLeft: theme.left, themeRight: theme.right, connectionRight: connection.right, settingsLeft: settings.left };
+    });
+    expect(bounds.accountBottom).toBeLessThanOrEqual(bounds.footerTop);
+    expect(bounds.connectionRight).toBeLessThanOrEqual(bounds.settingsLeft);
+    expect(bounds.settingsRight).toBeLessThanOrEqual(bounds.themeLeft);
+    expect(bounds.settingsTop).toBe(bounds.themeTop);
+    expect(bounds.themeRight).toBeLessThanOrEqual(bounds.footerRight);
+    await expect(page.locator('.sidebar-footer-actions #settings-button')).toHaveText('');
+    await expect(page.locator('.sidebar-footer-actions #theme-toggle')).toHaveText('');
+  };
+  await checkFooterLayout();
+  await page.screenshot({ path: testInfo.outputPath('global-theme-desktop.png') });
+  await theme.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => document.body.classList.add('sidebar-collapsed'));
+  await page.locator('#sidebar-reopen').click();
+  await checkFooterLayout();
+  await theme.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.screenshot({ path: testInfo.outputPath('global-theme-mobile.png'), animations: 'disabled' });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(errors).toEqual([]);
+});
+
+test('Task graph ignores delayed pages from a closed session and honors root-owned mode', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => { window.mockHoldMethods = ['thread/taskGraph']; });
+  await page.locator('#graph-toggle').click();
+  await expect.poll(() => page.evaluate(() => mockSocket.held.filter(request => request.method === 'thread/taskGraph').length)).toBe(1);
+  await page.locator('#graph-close').click();
+  await page.locator('[data-thread-id="b"]').click();
+  await page.evaluate(() => {
+    window.mockHoldMethods = [];
+    window.mockGraph = { enabled: true, revision: 1, can_configure: false, nodes: [] };
+  });
+  await page.locator('#graph-toggle').click();
+  await expect(page.locator('#graph-summary')).toHaveText('0 tasks · 0 done · Revision 1');
+  await expect(page.locator('#graph-mode')).toHaveText('Enabled');
+  await page.evaluate(() => {
+    const request = mockSocket.held.find(request => request.method === 'thread/taskGraph');
+    mockSocket.reply(request, { result: { enabled: false, revision: 99, total_nodes: 1, nodes: [{ id: 'stale', title: 'Stale task', status: 'failed' }] } });
+  });
+  await expect(page.locator('#graph-tree')).not.toContainText('Stale task');
+  await expect(page.locator('#graph-summary')).toContainText('Revision 1');
 });
 
 test('API key login saves through app-server without storing the key in the browser', async ({ page }) => {
@@ -611,8 +1179,8 @@ test('record questions open a child pane immediately and leave the parent intact
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(child.locator('#send-turn')).toBeVisible();
   const modelRight = await page.locator('#model-select').evaluate(node => node.getBoundingClientRect().right);
-  const themeLeft = await page.locator('#theme-toggle').evaluate(node => node.getBoundingClientRect().left);
-  expect(modelRight).toBeLessThanOrEqual(themeLeft + 1);
+  const toolsLeft = await page.locator('#work-view-toggle').evaluate(node => node.getBoundingClientRect().left);
+  expect(modelRight).toBeLessThanOrEqual(toolsLeft + 1);
   await page.screenshot({ path: testInfo.outputPath('question-branch-mobile.png'), animations: 'disabled' });
   await emit(page, 'thread/deleted', { threadId: 'fork-1' });
   await expect(page.locator('#branch-bar')).toBeHidden();
@@ -1152,6 +1720,76 @@ test('summary history hydrates whole turns with deduped bounded prefetch', async
   expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/items/list' && request.params.turnId === 'lazy-4').length)).toBe(1);
 });
 
+test('Code Mode activity retains source, output and failures inside Worked', async ({ page }, testInfo) => {
+  await setup(page);
+  await emit(page, 'turn/started', { turn: { id: 'code-mode', status: 'inProgress', items: [] } });
+  const item = { id: 'code-mode-call', type: 'dynamicToolCall', namespace: 'code_mode', tool: 'exec', arguments: { code: 'text(await tools.exec_command({cmd: "pwd"}))' }, status: 'inProgress' };
+  await emit(page, 'item/started', { turnId: 'code-mode', item });
+  const work = page.locator('[data-work-turn="code-mode"]');
+  await expect(work).not.toHaveAttribute('open', '');
+  await work.locator(':scope > summary').click();
+  const detail = page.locator('[data-entry="code-mode-call"] .chat-tool-details');
+  await expect(detail).not.toHaveAttribute('open', '');
+  await detail.locator('summary').click();
+  await expect(detail.locator('.chat-command')).toContainText('exec_command');
+  await emit(page, 'item/completed', { turnId: 'code-mode', item: { ...item, status: 'failed', success: false, error: 'failed to spawn code-mode host: No such file or directory', contentItems: [{ type: 'inputText', text: 'Diagnostic output' }] } });
+  await emit(page, 'turn/completed', { turn: { id: 'code-mode', status: 'completed', items: [] } });
+  await expect(work.locator('.chat-work-status')).toHaveText('1 failed tool');
+  await expect(detail).toHaveAttribute('open', '');
+  await expect(detail.locator('.chat-output')).toContainText('Diagnostic output');
+  await expect(detail.locator('.chat-output')).toContainText('No such file or directory');
+  await page.screenshot({ path: testInfo.outputPath('worked-code-mode-error-desktop.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sidebar-toggle').click();
+  await expect(detail).toBeVisible();
+  await detail.locator('.chat-output').scrollIntoViewIfNeeded();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('worked-code-mode-error-mobile.png'), animations: 'disabled' });
+});
+
+test('activity load failures show the reason and retry without closing Worked', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    window.mockHonorItemsView = true;
+    window.mockErrors = { 'thread/items/list': 'History temporarily unavailable' };
+    mockBackend.histories.a = [{ id: 'retry-history', status: 'completed', items: [
+      { id: 'retry-user', type: 'userMessage', content: [{ type: 'text', text: 'Inspect history' }] },
+      { id: 'retry-tool', type: 'commandExecution', command: 'pwd', status: 'completed', aggregatedOutput: '/workspace/demo' },
+      { id: 'retry-answer', type: 'agentMessage', phase: 'final_answer', text: 'Done' },
+    ] }];
+    await openThread('a');
+  });
+  const work = page.locator('[data-work-turn="retry-history"]');
+  await work.locator(':scope > summary').click();
+  await expect(work.locator('.chat-work-loading')).toContainText('History temporarily unavailable');
+  await page.evaluate(() => { window.mockErrors = {}; });
+  await work.getByRole('button', { name: 'Retry loading activity' }).click();
+  await expect(page.locator('[data-entry="retry-tool"]')).toBeVisible();
+  await expect(work).toHaveAttribute('open', '');
+  await expect(work.locator('.chat-work-loading')).toHaveCount(0);
+});
+
+test('request errors stay selectable in the transcript and retain turn details after hydration', async ({ page }) => {
+  await setup(page);
+  await emit(page, 'turn/started', { turn: { id: 'request-error', status: 'inProgress', items: [] } });
+  await emit(page, 'error', { turnId: 'request-error', willRetry: true, error: { message: 'Invalid tools schema', additionalDetails: 'Function collaboration.spawn_agent is reserved', codexErrorInfo: 'other' } });
+  const error = page.locator('[data-entry="turn-error-request-error"]');
+  await expect(error).toContainText('Retrying: Invalid tools schema');
+  await expect(error).toContainText('collaboration.spawn_agent');
+  await expect(error).not.toContainText('"other"');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach(node => node.remove()));
+  await expect(error).toBeVisible();
+  expect(await error.locator('.chat-error-message').evaluate(node => getComputedStyle(node).userSelect)).toBe('text');
+  await page.evaluate(() => {
+    const error = { message: 'Turn failed', additionalDetails: 'Detailed provider response', codexErrorInfo: 'other' };
+    rememberTurn(runtimeFor('a'), { id: 'request-error', status: 'failed', error });
+    replaceHydratedTurn('a', 'request-error', []);
+  });
+  await expect(page.locator('[data-entry="turn-status-request-error"]')).toContainText('Detailed provider response');
+  await expect(page.locator('[data-entry="turn-status-request-error"]')).not.toContainText('"other"');
+  expect(await page.evaluate(() => turnErrorText({ message: 'Request failed', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 400 } } }))).toContain('"httpStatusCode": 400');
+});
+
 test('user message directory scans complete history and jumps to unloaded steers', async ({ page }, testInfo) => {
   await setup(page);
   await page.evaluate(async () => {
@@ -1436,6 +2074,635 @@ test('steer, interrupt, retry and disconnected states follow server lifecycle', 
   await expect(page.locator('#composer-input')).toBeEnabled();
 });
 
+test('double clicking a wrapped Chinese user message copies no layout newlines', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://127.0.0.1:4178' });
+  await setup(page);
+  const source = '此次乃测试，创建一些简单任务进行图操作，同时创建子agent构造出： 你->A 你->B A->C A->D的局面';
+  await emit(page, 'item/completed', { turnId: 'native-copy-turn', item: { id: 'native-copy-user', type: 'userMessage', content: [{ type: 'text', text: source }] } });
+  const message = page.locator('[data-entry="native-copy-user"] .chat-user-text');
+  for (const width of [1360, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width < 760) await page.evaluate(() => document.body.classList.add('sidebar-collapsed'));
+    await page.locator('#composer-input').fill('Keep this draft');
+    await message.dblclick();
+    const selected = await page.evaluate(() => getSelection().getRangeAt(0).toString());
+    expect(selected.length).toBeGreaterThan(0);
+    expect(source).toContain(selected);
+    await page.keyboard.press('Control+C');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe(selected);
+    expect(copied).not.toMatch(/[\r\n]/);
+    await expect(page.locator('#composer-input')).toHaveValue('Keep this draft');
+    await page.evaluate(() => getSelection().removeAllRanges());
+  }
+});
+
+test('copying a user record boundary excludes labels, controls and rich-text breaks', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(() => {
+    const record = document.querySelector('[data-entry="user-17"]');
+    const range = document.createRange(); range.selectNodeContents(record);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/html', '<p>old formatted clipboard</p>');
+    const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData });
+    record.dispatchEvent(event);
+    getSelection().removeAllRanges();
+    return { prevented: event.defaultPrevented, types: [...clipboardData.types], text: clipboardData.getData('text/plain') };
+  });
+  expect(result).toEqual({ prevented: true, types: ['text/plain'], text: 'Question 17: inspect this implementation.' });
+});
+
+test('user message selection copies original whitespace without Markdown paragraph breaks', async ({ page, context }, testInfo) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://127.0.0.1:4178' });
+  const errors = await setup(page);
+  const source = '# Literal heading\nFirst line\nSecond line\n\n- First item\n- Second item\n\n```text\n  indented\n\twith a tab\n\nlast code line\n```\n\n\nFinal `literal` paragraph <script>window.userMarkupRan=true</script>\n';
+  await emit(page, 'item/completed', { turnId: 'copy-turn', item: { id: 'copy-user', type: 'userMessage', content: [{ type: 'text', text: source }] } });
+  const body = page.locator('[data-entry="copy-user"] .chat-user-body');
+  await body.evaluate(node => {
+    const range = document.createRange(); range.selectNodeContents(node);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  await page.keyboard.press('Control+C');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(source);
+  await expect(body.locator('h1, p, ul, pre, script')).toHaveCount(0);
+  expect(await page.evaluate(() => window.userMarkupRan)).toBeUndefined();
+
+  const start = source.indexOf('First line');
+  const end = source.indexOf('Final');
+  await body.locator('.chat-user-text').evaluate((node, { start, end }) => {
+    const range = document.createRange(); range.setStart(node.firstChild, start); range.setEnd(node.firstChild, end);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  }, { start, end });
+  await page.keyboard.press('Control+C');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(source.slice(start, end));
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await expect(page.locator('[data-entry="assistant-17"] strong')).toHaveText('bold text');
+  await expect(page.locator('[data-entry="assistant-17"] code')).toHaveText('inline code');
+  await body.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('user-message-whitespace-desktop.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => document.body.classList.add('sidebar-collapsed'));
+  await body.scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('user-message-whitespace-mobile.png'), animations: 'disabled' });
+  expect(errors).toEqual([]);
+});
+
+test('copy message uses stored text for historical messages and inserted messages', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.copiedUserMessage = text; } } }));
+  await page.locator('[data-entry="user-17"]').getByRole('button', { name: 'Copy message', exact: true }).click();
+  expect(await page.evaluate(() => window.copiedUserMessage)).toBe('Question 17: inspect this implementation.');
+  const text = '  Follow up\r\n\r\nKeep indentation\n\tand tabs\n\n';
+  await page.evaluate(async text => {
+    mockBackend.histories.a = [{ id: 'copy-steer-turn', status: 'completed', items: [
+      { id: 'copy-initial', type: 'userMessage', content: [{ type: 'text', text: 'Start' }] },
+      { id: 'copy-steer', type: 'userMessage', content: [{ type: 'text', text }, { type: 'text', text: 'Last part\n' }] },
+    ] }];
+    await openThread('a', true);
+  }, text);
+  await page.locator('[data-work-turn="copy-steer-turn"] > summary').click();
+  const record = page.locator('[data-entry="copy-steer"]');
+  await expect(record.locator('.chat-user')).toHaveClass(/chat-steer/);
+  const copy = record.getByRole('button', { name: 'Copy message', exact: true });
+  await expect(copy).toHaveText('');
+  await expect(copy).toHaveAttribute('title', 'Copy message');
+  await copy.click();
+  expect(await page.evaluate(() => window.copiedUserMessage)).toBe(`${text}\nLast part\n`);
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('Clipboard permission denied'); }; });
+  await copy.click();
+  await expect(page.locator('.toast.error')).toContainText('Clipboard permission denied');
+});
+
+test('user copy handling leaves assistant, composer and cross-message selections alone', async ({ page }) => {
+  await setup(page);
+  const results = await page.evaluate(() => {
+    const user = document.querySelector('[data-entry="user-17"] .chat-user-text');
+    const assistant = document.querySelector('[data-entry="assistant-17"] p');
+    const composer = document.querySelector('#composer-input');
+    function probe(start, end, target) {
+      const range = document.createRange();
+      range.setStart(start, 0); range.setEnd(end, end.childNodes.length);
+      getSelection().removeAllRanges(); getSelection().addRange(range);
+      const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', 'unchanged');
+      const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData });
+      target.dispatchEvent(event);
+      return { prevented: event.defaultPrevented, text: clipboardData.getData('text/plain') };
+    }
+    const results = [probe(assistant, assistant, assistant), probe(user, assistant, user), probe(user, user, composer)];
+    getSelection().removeAllRanges();
+    return results;
+  });
+  expect(results).toEqual(Array(3).fill({ prevented: false, text: 'unchanged' }));
+});
+
+test('code block buttons copy only code and fit desktop and mobile in both themes', async ({ page }, testInfo) => {
+  await setup(page);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async text => { window.copiedCode = text; },
+  } }));
+  const source = '  const value = "<tag>&";\n\n\tconsole.log(value);\n';
+  await emit(page, 'item/completed', { item: { id: 'copy-code', type: 'agentMessage', text: `Inline \`code\`.\n\n\`\`\`js\n${source}\`\`\`\n\n\`\`\`\nsecond block\n\`\`\`` } });
+  const record = page.locator('[data-entry="copy-code"]');
+  const buttons = record.locator('[data-copy-code]');
+  await expect(buttons).toHaveCount(2);
+  await expect(buttons.first()).toHaveAttribute('title', 'Copy code');
+  await expect(buttons.first()).toHaveText('');
+  await buttons.first().click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe(source);
+  await expect(buttons.first()).toHaveAttribute('title', 'Copied');
+  await buttons.last().click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe('second block\n');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    for (const viewport of [{ width: 1360, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      if (viewport.width < 760) await page.evaluate(() => document.body.classList.add('sidebar-collapsed'));
+      await record.scrollIntoViewIfNeeded();
+      const bounds = await record.locator('.chat-code-block').first().evaluate(block => {
+        const button = block.querySelector('button').getBoundingClientRect();
+        const pre = block.querySelector('pre').getBoundingClientRect();
+        const frame = block.getBoundingClientRect();
+        return { fits: button.left >= frame.left && button.right <= frame.right, separated: button.bottom <= pre.top, rightGap: frame.right - button.right };
+      });
+      expect(bounds.fits).toBe(true);
+      expect(bounds.separated).toBe(true);
+      expect(bounds.rightGap).toBeLessThan(10);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`code-copy-${theme}-${viewport.width}.png`), animations: 'disabled' });
+    }
+  }
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('Clipboard permission denied'); }; });
+  await buttons.first().click();
+  await expect(page.locator('.toast.error')).toContainText('Clipboard permission denied');
+});
+
+test('code copy buttons follow streamed code and include tool source and output', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async text => { window.copiedCode = text; },
+  } }));
+  await emit(page, 'turn/started', { turn: { id: 'copy-stream', status: 'inProgress', items: [] } });
+  await page.locator('#work-view-toggle').click();
+  await emit(page, 'item/agentMessage/delta', { turnId: 'copy-stream', itemId: 'stream-code', delta: '```py\nprint("first")\n' });
+  const record = page.locator('[data-entry="stream-code"]');
+  await expect(record.locator('[data-copy-code]')).toHaveCount(1);
+  await record.locator('[data-copy-code]').click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe('print("first")\n');
+  await emit(page, 'item/agentMessage/delta', { turnId: 'copy-stream', itemId: 'stream-code', delta: 'print("second")\n```' });
+  await expect(record.locator('[data-copy-code]')).toHaveCount(1);
+  await record.locator('[data-copy-code]').click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe('print("first")\nprint("second")\n');
+  await emit(page, 'item/completed', { turnId: 'copy-stream', item: { id: 'copy-tool', type: 'commandExecution', command: 'printf test', status: 'completed', aggregatedOutput: '  output\n\n' } });
+  const tool = page.locator('[data-entry="copy-tool"]');
+  await tool.locator('.chat-tool-details > summary').click();
+  await tool.getByRole('button', { name: 'Copy code', exact: true }).click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe('printf test');
+  await tool.getByRole('button', { name: 'Copy output', exact: true }).click();
+  expect(await page.evaluate(() => window.copiedCode)).toBe('  output\n\n');
+});
+
+test('Formula preview is opt-in, reversible and always copies the exact source', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.previewCopy = text; } } }));
+  const source = 'p = student = π_θ\nq = teacher = π_E_i\n';
+  const answer = '~~~text\n' + source + '~~~\n\n~~~python\nx_i = y_t\n~~~';
+  await emit(page, 'item/completed', { item: { id: 'preview-source', type: 'agentMessage', phase: 'final_answer', text: answer } });
+  const record = page.locator('[data-entry="preview-source"]');
+  const block = record.locator('.chat-code-block').first();
+  await expect(record.locator('.katex')).toHaveCount(0);
+  await expect(record.getByRole('button', { name: 'Formula preview', exact: true })).toHaveCount(1);
+  await expect(block.locator('pre')).toBeVisible();
+  await block.getByRole('button', { name: 'Formula preview', exact: true }).click();
+  await expect(block.locator('pre')).toBeHidden();
+  await expect(block.locator('math mtr')).toHaveCount(2);
+  await block.getByRole('button', { name: 'Copy code', exact: true }).click();
+  expect(await page.evaluate(() => window.previewCopy)).toBe(source);
+  await emit(page, 'item/completed', { item: { id: 'unrelated-preview-record', type: 'agentMessage', phase: 'final_answer', text: 'Another response.' } });
+  await expect(block.locator('pre')).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath('formula-preview-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => closeMobileSidebar());
+  await expect.poll(() => page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('formula-preview-mobile.png') });
+  await block.getByRole('button', { name: 'Show source', exact: true }).click();
+  await expect(block.locator('pre')).toBeVisible();
+  await expect(block.locator('pre code')).toHaveText(source);
+  await expect(block.locator('.chat-code-preview')).toBeHidden();
+  expect(await page.evaluate(() => state.items.find(entry => entry.item.id === 'preview-source').item.text)).toBe(answer);
+  expect(await page.evaluate(() => localStorage.getItem('codex.web.mathInCodeBlocks'))).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('Formula preview handles streaming, invalid input and unsafe LaTeX without changing tool output', async ({ page }) => {
+  const errors = await setup(page);
+  await emit(page, 'turn/started', { turn: { id: 'preview-live', status: 'inProgress' } });
+  await emit(page, 'item/started', { item: { id: 'preview-stream', type: 'agentMessage', phase: 'final_answer', text: '' } });
+  await emit(page, 'item/agentMessage/delta', { itemId: 'preview-stream', delta: '~~~latex\n\\frac{a_i}{b_i}\n' });
+  const block = page.locator('[data-entry="preview-stream"] .chat-code-block');
+  await block.getByRole('button', { name: 'Formula preview', exact: true }).click();
+  await expect(block.locator('.katex')).toHaveCount(1);
+  await emit(page, 'item/agentMessage/delta', { itemId: 'preview-stream', delta: '+ c_j\n~~~' });
+  await expect(block.getByRole('button', { name: 'Show source', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(block.locator('annotation')).toContainText('+ c_j');
+  await expect(block.locator('pre')).toBeHidden();
+  const cases = ['~~~text\nSome explanation with y_t and arbitrary prose.\n~~~', '~~~latex\n\\frac{1}{\n~~~', '~~~latex\n\\href{javascript:alert(1)}{unsafe}\n~~~'];
+  for (const [index, text] of cases.entries()) {
+    await emit(page, 'item/completed', { item: { id: `preview-invalid-${index}`, type: 'agentMessage', phase: 'final_answer', text } });
+    const record = page.locator(`[data-entry="preview-invalid-${index}"]`);
+    await record.getByRole('button', { name: 'Formula preview', exact: true }).click();
+    await expect(record.locator('a[href^="javascript:"], script, [onclick]')).toHaveCount(0);
+    if (index < 2) {
+      await expect(record.locator('pre')).toBeVisible();
+      await expect(record.locator('.chat-preview-notice')).toContainText('source is shown unchanged');
+    }
+  }
+  await emit(page, 'item/completed', { item: { id: 'preview-tool', type: 'commandExecution', command: 'echo y_t', aggregatedOutput: 'p = π_θ', status: 'completed' } });
+  const tool = page.locator('[data-entry="preview-tool"]');
+  await expect(tool.locator('[data-math-preview]')).toHaveCount(0);
+  await expect(tool.locator('.chat-command')).toHaveText('echo y_t');
+  expect(errors).toEqual([]);
+});
+
+test('Math formatting instructions preserve project configuration and only affect new Web sessions', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { window.mockDeveloperInstructions = 'Keep the original project instructions.'; });
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await expect(page.locator('#settings-math-output')).toBeChecked();
+  await expect(page.locator('#settings-inline-math')).not.toBeChecked();
+  await expect(page.locator('#settings-block-math')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  expect(await page.evaluate(() => mockSocket.requests.some(request => request.method === 'thread/resume' && request.params.developerInstructions))).toBe(false);
+  await page.evaluate(() => clearActiveThread());
+  await page.locator('#workspace-path').fill('/workspace/math-project');
+  await page.locator('#start-workspace').click();
+  await expect(page.locator('#thread-path')).toContainText('/workspace/math-project');
+  const requests = await page.evaluate(() => mockSocket.requests);
+  const start = requests.find(request => request.method === 'thread/start');
+  expect(start.params.developerInstructions).toContain('Keep the original project instructions.\n\n');
+  expect(start.params.developerInstructions).toContain('use $...$ for inline math and $$...$$ for display math');
+  expect(requests.some(request => request.method === 'config/read' && request.params.cwd === '/workspace/math-project')).toBe(true);
+  expect(requests.some(request => request.method === 'config/batchWrite')).toBe(false);
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await page.locator('#settings-math-output').uncheck();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  await page.evaluate(() => clearActiveThread());
+  await page.locator('#workspace-path').fill('/workspace/no-formatting');
+  await page.locator('#start-workspace').click();
+  await expect(page.locator('#thread-path')).toContainText('/workspace/no-formatting');
+  const next = await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/start').at(-1));
+  expect(next.params).not.toHaveProperty('developerInstructions');
+  await page.reload();
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await expect(page.locator('#settings-math-output')).not.toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test('Math formatting config failures do not create a thread with replacement instructions', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { clearActiveThread(); window.mockErrors = { 'config/read': 'Cannot load project configuration' }; });
+  await page.locator('#workspace-path').fill('/workspace/config-error');
+  await page.locator('#start-workspace').click();
+  await expect(page.locator('.toast.error').last()).toContainText('Cannot load project configuration');
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/start'))).toHaveLength(0);
+  await expect(page.locator('#start-workspace')).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test('Global settings groups preferences, supports keyboard navigation and works without a selected session', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { state.activeThread = null; renderConversation(); });
+  await page.getByRole('button', { name: 'Global settings', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('tab')).toHaveCount(4);
+  await expect(dialog.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+  await dialog.getByRole('combobox', { name: 'Theme', exact: true }).selectOption('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#theme-toggle')).toHaveAttribute('title', 'Switch to light theme');
+  await dialog.getByRole('tab', { name: 'Appearance' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.getByRole('tab', { name: 'Conversation' })).toBeFocused();
+  await expect(dialog.locator('#settings-inline-math')).not.toBeChecked();
+  await expect(dialog.locator('#settings-block-math')).not.toBeChecked();
+  await dialog.getByRole('checkbox', { name: 'Expand Working sections', exact: true }).check();
+  await expect(page.locator('#work-view-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await dialog.getByRole('tab', { name: 'Conversation' }).focus();
+  await page.keyboard.press('End');
+  await expect(dialog.getByRole('tab', { name: 'Account', exact: true })).toBeFocused();
+  await expect(dialog.locator('#settings-account-status')).not.toBeEmpty();
+  await dialog.getByRole('button', { name: 'Manage account', exact: true }).click();
+  await expect(page.locator('.account-dialog')).toBeVisible();
+  await expect(page.locator('#global-settings')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await send(page, '/settings');
+  await expect(page.locator('#global-settings')).toBeVisible();
+  await expect(page.locator('#settings-theme')).toHaveValue('dark');
+  await expect(page.locator('.approval-policy-menu')).toHaveCount(0);
+  expect(await page.evaluate(() => mockSocket.held.length)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('Global settings math switches independently rerender existing records and restore literal code', async ({ page }) => {
+  const errors = await setup(page);
+  const tick = String.fromCharCode(96);
+  const answer = [
+    'Standard: $z_i$. Unmarked: y_t.',
+    ['y_<t', '$x_j$', 'file_name'].map(value => tick + value + tick).join(' '),
+    tick.repeat(3) + 'text\ng_t = log π_θ(y_t|x, y_<t)\n' + tick.repeat(3),
+    tick.repeat(3) + 'latex\n\\frac{a_i}{b_i}\n' + tick.repeat(3),
+    tick.repeat(3) + 'python\nx_i = y_t\n' + tick.repeat(3),
+  ].join('\n\n');
+  await emit(page, 'item/completed', { item: { id: 'settings-math', type: 'agentMessage', phase: 'final_answer', text: answer } });
+  const record = page.locator('[data-entry="settings-math"]');
+  await expect(record.locator('.katex')).toHaveCount(1);
+  await expect(record.locator('pre code')).toHaveCount(3);
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await page.locator('#settings-inline-math').check();
+  await expect(record.locator('.katex')).toHaveCount(3);
+  await expect(record.locator('pre code')).toHaveCount(3);
+  await expect(record.locator('p code')).toHaveText('file_name');
+  await page.locator('#settings-block-math').check();
+  await expect(record.locator('.katex')).toHaveCount(5);
+  await expect(record.locator('pre:not([hidden]) code')).toHaveText('x_i = y_t\n');
+  await expect(record.locator('pre code')).toHaveCount(3);
+  await page.locator('#settings-inline-math').uncheck();
+  await expect(record.locator('.katex')).toHaveCount(3);
+  await expect(record.locator('p code')).toHaveText(['y_<t', '$x_j$', 'file_name']);
+  await page.locator('#settings-block-math').uncheck();
+  await expect(record.locator('.katex')).toHaveCount(1);
+  await expect(record.locator('pre code')).toHaveCount(3);
+  await expect(record.locator('.chat-math-error')).toHaveCount(0);
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => ['config/batchWrite', 'thread/settings/update', 'turn/start'].includes(request.method)))).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
+test('Global settings math handles named operands and preserves multiple equation rows', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  const tick = String.fromCharCode(96);
+  const fence = tick.repeat(3);
+  const source = 'p = student = π_θ\nq = teacher = π_E_i';
+  const reference = 'policy = π_θ\nreference = π_E_i';
+  const mixed = 'p = student = π_θ\nThis explains the formula.';
+  const answer = [
+    fence + 'text\n' + source + '\n' + fence,
+    fence + 'text\n' + reference + '\n' + fence,
+    'Inline: ' + tick + 'p = student = π_θ' + tick + ' and ' + tick + 'file_name' + tick,
+    fence + 'python\n' + source + '\n' + fence,
+    fence + 'text\n' + mixed + '\n' + fence,
+    fence + 'text\np = current student = π_θ\n' + fence,
+  ].join('\n\n');
+  await emit(page, 'item/completed', { item: { id: 'named-equations', type: 'agentMessage', phase: 'final_answer', text: answer } });
+  const record = page.locator('[data-entry="named-equations"]');
+  await expect(record.locator('.katex')).toHaveCount(0);
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await page.locator('#settings-inline-math').check();
+  await expect(record.locator('.katex')).toHaveCount(1);
+  await expect(record.locator('pre code')).toHaveCount(5);
+  await page.locator('#settings-block-math').check();
+  await expect(record.locator('.katex')).toHaveCount(3);
+  await expect(record.locator('.chat-math-error')).toHaveCount(0);
+  await expect(record.locator('pre:not([hidden]) code')).toHaveCount(3);
+  await expect(record.locator('pre code')).toHaveCount(5);
+  const first = record.locator('.chat-math-display').first();
+  await expect(first.locator('math mtr')).toHaveCount(2);
+  await expect(first.locator('annotation')).toContainText('\\mathrm{student}');
+  await expect(first.locator('annotation')).toContainText('\\mathrm{teacher}');
+  await expect(first.locator('annotation')).toContainText('\\pi _{E_i}');
+  await expect(record.locator('.chat-math-display').nth(1).locator('annotation')).toContainText('\\mathrm{reference}');
+  await expect(record.locator('pre:not([hidden]) code').first()).toHaveText(source + '\n');
+  await expect(record.locator('pre:not([hidden]) code').nth(1)).toHaveText(mixed + '\n');
+  await expect(record.locator('p code')).toHaveText('file_name');
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  await record.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('named-equations.png') });
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await page.locator('#settings-block-math').uncheck();
+  await expect(record.locator('pre code').first()).toHaveText(source + '\n');
+  await expect(record.locator('pre code')).toHaveCount(5);
+  expect(errors).toEqual([]);
+});
+
+test('Global settings persist math preferences and synchronize existing subagent panes', async ({ page }) => {
+  const errors = await setup(page);
+  await seedAgents(page);
+  await page.locator('#agents-toggle').click();
+  await page.locator('#agents-tree [data-agent-id="agent-1"]').click();
+  const child = page.frameLocator('#agent-frame');
+  await expect(child.locator('.chat-assistant')).toContainText('Atlas result');
+  const frame = page.frames().find(frame => frame.url().includes('pane=agent'));
+  const text = 'Math: ' + String.fromCharCode(96) + 'y_t' + String.fromCharCode(96);
+  await frame.evaluate(text => mockSocket.emit('item/completed', { threadId: 'agent-1', turnId: 'agent-1-turn', item: { id: 'child-math-setting', type: 'agentMessage', phase: 'final_answer', text } }), text);
+  const childRecord = child.locator('[data-entry="child-math-setting"]');
+  await expect(childRecord.locator('code')).toHaveText('y_t');
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await page.locator('#settings-inline-math').check();
+  await page.locator('#settings-block-math').check();
+  await expect(childRecord.locator('.katex')).toHaveCount(1);
+  await page.locator('#settings-inline-math').uncheck();
+  await expect(childRecord.locator('.katex')).toHaveCount(0);
+  await page.locator('#settings-inline-math').check();
+  await page.reload();
+  await expect(page.locator('[data-thread-id="a"]')).toBeVisible();
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await expect(page.locator('#settings-inline-math')).toBeChecked();
+  await expect(page.locator('#settings-block-math')).toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test('Global settings task graph mirrors backend saves, errors and connection state', async ({ page }) => {
+  const errors = await setup(page);
+  await page.locator('#settings-button').click();
+  await page.getByRole('tab', { name: 'Task graph', exact: true }).click();
+  const toggle = page.locator('#settings-task-graph');
+  await expect(toggle).toBeEnabled();
+  await toggle.check();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toBeChecked();
+  await expect(page.locator('#graph-default-enabled')).toBeChecked();
+  await page.evaluate(() => { window.mockErrors = { 'config/batchWrite': 'Config is read-only' }; });
+  await toggle.click();
+  await expect(page.locator('#settings-graph-status')).toHaveText('Config is read-only');
+  await expect(toggle).toBeChecked();
+  await page.evaluate(() => mockSocket.close());
+  await expect(toggle).toBeDisabled();
+  await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+  await expect(page.locator('#settings-inline-math')).toBeEnabled();
+  await page.locator('#settings-inline-math').check();
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/taskGraph' && request.params.request.op === 'configure'))).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
+test('Global settings fits desktop and mobile in both themes without closing on content clicks', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.locator('#settings-button').click();
+  const dialog = page.locator('.settings-dialog');
+  for (const theme of ['light', 'dark']) {
+    await page.getByRole('tab', { name: 'Appearance', exact: true }).click();
+    await page.locator('#settings-theme').selectOption(theme);
+    await page.getByRole('tab', { name: 'Conversation', exact: true }).click();
+    for (const width of [1360, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(dialog).toBeVisible();
+      const bounds = await dialog.evaluate(element => ({ width: element.scrollWidth, visible: element.clientWidth, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right, viewport: innerWidth }));
+      expect(bounds.width).toBeLessThanOrEqual(bounds.visible + 1);
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(bounds.viewport);
+      await dialog.locator('h3').filter({ hasText: 'Conversation' }).click();
+      await expect(dialog).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`settings-${theme}-${width}.png`), animations: 'disabled' });
+    }
+  }
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('LaTeX renders explicit inline and display delimiters without changing code', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  const formula = String.raw`E_{x\sim D, y\sim\pi_\theta} [\sum_i w_i \sum_t \sum_v \pi_\theta(v|x, y_{<t}) \cdot \log(\pi_\theta(v|x, y_{<t}) / \pi_{E_i}(v|x, y_{<t}))]`;
+  const answer = String.raw`Inline $x_i^2$ and \(\pi_\theta\).
+
+$$\mathbb{E}_{x\sim D}\left[\sum_{i=1}^n w_i\frac{a_i}{b_i}\right]$$
+
+\[\begin{aligned}a_1 &= b^2 \\ c &= \sqrt{x}\end{aligned}\]
+
+$$${formula}$$
+
+Code: ` + '`x_i and $x_j$ and \\(z_k\\)`' + '\n\n```python\nvalue_name = "$$not_math$$"\n```\n\nPrices: $5 and $10. Keep file_name and __bold__.';
+  await emit(page, 'item/completed', { item: { id: 'math-answer', type: 'agentMessage', phase: 'final_answer', text: answer } });
+  const record = page.locator('[data-entry="math-answer"]');
+  await expect(record.locator('.katex')).toHaveCount(5);
+  await expect(record.locator('.chat-math-display')).toHaveCount(3);
+  await expect(record.locator('math')).toHaveCount(5);
+  await expect(record.locator('.chat-math-error')).toHaveCount(0);
+  await expect(record.locator('annotation').last()).toContainText('\\sum');
+  await expect(record.locator('annotation').last()).toContainText('_{E_i}');
+  await expect(record.locator('annotation').last()).toContainText('_{<t}');
+  await expect(record.locator('pre code')).toHaveText('value_name = "$$not_math$$"\n');
+  await expect(record.locator('p code')).toContainText('x_i and $x_j$');
+  await expect(record).toContainText('Prices: $5 and $10. Keep file_name');
+  await expect(record.locator('strong')).toHaveText('bold');
+  await record.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: testInfo.outputPath('math-desktop.png') });
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.evaluate(() => closeMobileSidebar());
+    await expect.poll(() => page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
+    await expect(record.locator('.katex')).toHaveCount(5);
+    const bounds = await record.evaluate(element => {
+      const formula = element.querySelectorAll('.chat-math-display')[2];
+      const visual = formula.querySelector('.katex-html');
+      return { width: formula.clientWidth, contentWidth: visual.getBoundingClientRect().width, contentLeft: visual.getBoundingClientRect().left, left: formula.getBoundingClientRect().left, scrollWidth: formula.scrollWidth, viewport: document.documentElement.clientWidth, body: document.documentElement.scrollWidth };
+    });
+    expect(bounds.body).toBeLessThanOrEqual(bounds.viewport + 1);
+    expect(bounds.scrollWidth).toBeGreaterThan(bounds.width);
+    expect(bounds.contentLeft).toBeGreaterThanOrEqual(bounds.left - 1);
+    const scroll = await record.locator('.chat-math-display').nth(2).evaluate(element => {
+      element.scrollLeft = element.scrollWidth;
+      const visual = element.querySelector('.katex-html').getBoundingClientRect();
+      return { offset: element.scrollLeft, right: element.getBoundingClientRect().right, contentRight: visual.right };
+    });
+    expect(scroll.offset).toBeGreaterThan(0);
+    expect(scroll.contentRight).toBeLessThanOrEqual(scroll.right + 1);
+    await record.locator('.chat-math-display').nth(2).evaluate(element => { element.scrollLeft = 0; });
+    await page.screenshot({ path: testInfo.outputPath(`math-${theme}-mobile.png`) });
+  }
+  expect(errors).toEqual([]);
+});
+
+test('LaTeX leaves bare notation, inline code and all code blocks literal', async ({ page }) => {
+  const errors = await setup(page);
+  const tick = String.fromCharCode(96);
+  const formula = 'E_{x~D, y~π_θ} [\n  Σ_i w_i\n  Σ_t\n  Σ_v\n  π_θ(v|x, y_<t)\n  · log( π_θ(v|x, y_<t) / π_E_i(v|x, y_<t) )\n]';
+  const code = ['y_t and $x_i$ and \\(z_k\\)', '', '$$\\sum_i w_i$$', '\\[\\pi_\\theta\\]'].join('\n');
+  const languages = ['', 'text', 'txt', 'plaintext', 'math', 'latex', 'tex', 'python'];
+  const blocks = languages.map(language => '~~~' + language + '\n' + code + '\n~~~');
+  const answer = [
+    'Unmarked: y_t, y_<t, g_t, y ~ π_θ(·|x), file_name and **bold**.',
+    formula,
+    ['y_<t', '$y_t$', '\\(x_i\\)', '$$x_i$$'].map(value => tick + value + tick).join(' '),
+    ...blocks,
+    '    $x_i$\n    \\(y_t\\)',
+  ].join('\n\n');
+  await emit(page, 'item/completed', { item: { id: 'math-literal', type: 'agentMessage', phase: 'final_answer', text: answer } });
+  const record = page.locator('[data-entry="math-literal"]');
+  await expect(record.locator('.katex, .chat-math-error, .chat-math')).toHaveCount(0);
+  await expect(record.locator('pre code')).toHaveCount(languages.length + 1);
+  for (const block of (await record.locator('pre code').allTextContents()).slice(0, languages.length)) {
+    expect(block).toBe(code + '\n');
+  }
+  await expect(record.locator('p code')).toHaveText(['y_<t', '$y_t$', '\\(x_i\\)', '$$x_i$$']);
+  await expect(record.locator('strong')).toHaveText('bold');
+  await emit(page, 'item/completed', { item: { id: 'math-user', type: 'userMessage', content: [{ type: 'text', text: '$x_i$ and \\(y_j\\)' }] } });
+  const user = page.locator('[data-entry="math-user"]');
+  await expect(user).toContainText('$x_i$ and \\(y_j\\)');
+  await expect(user.locator('.katex')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('LaTeX streaming preserves code and only renders a complete delimited expression outside code', async ({ page }) => {
+  const errors = await setup(page);
+  const tick = String.fromCharCode(96);
+  const fence = tick.repeat(3);
+  await emit(page, 'turn/started', { turn: { id: 'literal-math-live', status: 'inProgress' } });
+  await emit(page, 'item/started', { item: { id: 'literal-math-stream', type: 'agentMessage', phase: 'final_answer', text: '' } });
+  const record = page.locator('[data-entry="literal-math-stream"]');
+  await emit(page, 'item/agentMessage/delta', { itemId: 'literal-math-stream', delta: '前缀是 ' + tick + 'y_' });
+  await expect(record.locator('.katex')).toHaveCount(0);
+  await emit(page, 'item/agentMessage/delta', { itemId: 'literal-math-stream', delta: '<t' + tick + '。\n\n' + fence + 'latex\n$g_t$ = \\log\\pi_\\theta(y_t|x, y_{<t})' });
+  await expect(record.locator('.katex')).toHaveCount(0);
+  await expect(record.locator('pre code')).toHaveCount(1);
+  await emit(page, 'item/agentMessage/delta', { itemId: 'literal-math-stream', delta: '\n' + fence + '\n\nRendered: $y_{' });
+  await expect(record.locator('.katex')).toHaveCount(0);
+  await emit(page, 'item/agentMessage/delta', { itemId: 'literal-math-stream', delta: '<t}$' });
+  await expect(record.locator('.katex')).toHaveCount(1);
+  await expect(record.locator('pre code')).toHaveCount(1);
+  await expect(record.locator('p code')).toHaveText('y_<t');
+  await expect(record.locator('.chat-math-error')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('LaTeX streams safely, preserves invalid expressions and blocks unsafe commands and raw HTML', async ({ page }) => {
+  const errors = await setup(page);
+  await emit(page, 'turn/started', { turn: { id: 'live', status: 'inProgress' } });
+  await emit(page, 'item/started', { item: { id: 'math-stream', type: 'agentMessage', phase: 'final_answer', text: '' } });
+  await emit(page, 'item/agentMessage/delta', { itemId: 'math-stream', delta: 'Formula: $x_' });
+  const record = page.locator('[data-entry="math-stream"]');
+  await expect(record).toContainText('$x_');
+  await emit(page, 'item/agentMessage/delta', { itemId: 'math-stream', delta: '{i}^2$' });
+  await expect(record.locator('.katex')).toHaveCount(1);
+  const hostile = String.raw`Bad: $\frac{1}{$
+
+$$\href{javascript:alert(1)}{unsafe}$$
+
+$\htmlStyle{position:fixed}{unsafe}$
+
+<span style="position:fixed" onclick="alert(1)">ordinary HTML</span><script>window.mathInjected = true</script>
+
+$\text{<img src=x onerror=alert(1)>}$`;
+  await emit(page, 'item/completed', { item: { id: 'math-safe', type: 'agentMessage', phase: 'final_answer', text: hostile } });
+  const safe = page.locator('[data-entry="math-safe"]');
+  await expect(safe.locator('.chat-math-error')).toHaveCount(1);
+  await expect(safe.locator('.chat-math-error')).toHaveText(String.raw`$\frac{1}{$`);
+  await expect(safe.locator('a[href^="javascript:"], img, script, [onclick], [onerror]')).toHaveCount(0);
+  await expect(safe.locator('span[style*="position:fixed"]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.mathInjected)).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
 test('Markdown semantics, neutral code colors and desktop/mobile layout', async ({ page }, testInfo) => {
   const errors = await setup(page);
   await emit(page, 'item/completed', { item: { id: 'markdown', type: 'agentMessage', text: '**Result** with ``a `backtick` value`` and `code`.\n\n```js\nconst message = "hello";\nconsole.log(message);\n```\n\n| File | Status |\n| --- | --- |\n| chat.js | Updated |\n\n<img src=x onerror="window.hacked=true"><script>window.hacked=true</script>' } });
@@ -1459,7 +2726,9 @@ test('Markdown semantics, neutral code colors and desktop/mobile layout', async 
       expect(channels[0]).toBe(channels[1]); expect(channels[1]).toBe(channels[2]);
     }
   }
+  await page.locator('#sidebar-reopen').click();
   await page.locator('#theme-toggle').click();
+  await page.locator('#sidebar-toggle').click();
   await page.screenshot({ path: testInfo.outputPath('chat-dark-mobile.png') });
   expect(errors).toEqual([]);
 });

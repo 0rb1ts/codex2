@@ -189,6 +189,7 @@ async fn same_manager_creation_retains_step_executor_and_shares_exec_policy() ->
         .create_child(
             &invocation,
             ThreadCreateRequest {
+                task_graph_node: None,
                 task_name: "worker".into(),
                 fork_mode: None,
                 agent_type: None,

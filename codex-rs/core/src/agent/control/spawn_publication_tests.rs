@@ -153,6 +153,140 @@ async fn spawn_publication_child(
         .await
 }
 
+async fn enable_task_graph(
+    harness: &AgentControlHarness,
+    parent: ThreadId,
+    thread: &CodexThread,
+) -> codex_task_graph::GraphRuntime {
+    let runtime =
+        codex_task_graph::GraphRuntime::root(&harness.config.codex_home, &parent.to_string());
+    runtime
+        .with_graph(move |graph| {
+            graph.bind_root(&parent.to_string())?;
+            graph.configure(true)?;
+            graph.apply(
+                &parent.to_string(),
+                Some("setup"),
+                "setup",
+                "root",
+                None,
+                vec![codex_task_graph::Operation::Add {
+                    id: "phase".into(),
+                    title: "Delegated phase".into(),
+                    parent: None,
+                    position: 0,
+                }],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("initialize task graph");
+    runtime.set_enabled(true);
+    thread.thread_extension_data().insert(runtime.clone());
+    runtime
+}
+
+#[test_case::test_case(false; "fresh child")]
+#[test_case::test_case(true; "fork child")]
+#[tokio::test]
+async fn cancelled_task_graph_spawn_returns_unstarted_work_to_parent(fork: bool) {
+    let (harness, graph) =
+        publication_harness(SpawnEdgeFailure::CancelledBeforeCommit, ThreadId::new).await;
+    let (parent, thread) = harness.start_thread().await;
+    let runtime = enable_task_graph(&harness, parent, &thread).await;
+    let turn = thread.session.new_default_turn().await;
+    if fork {
+        thread
+            .session
+            .record_conversation_items(&turn, turn.model_info(), &[spawn_agent_call("graph-spawn")])
+            .await;
+    }
+    let mut spawn = Box::pin(harness.control.spawn_agent_with_metadata(
+        harness.config.clone(),
+        text_input("child task"),
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id: parent,
+            depth: 1,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+        }),
+        SpawnAgentOptions {
+            task_graph_node: Some(codex_task_graph::SpawnNode {
+                id: "phase".into(),
+                expected_version: 1,
+            }),
+            task_graph_operation_id: Some("graph-spawn".into()),
+            parent_turn_id: Some(turn.sub_id.clone()),
+            fork_parent_spawn_call_id: fork.then(|| "graph-spawn".into()),
+            fork_mode: fork.then_some(SpawnAgentForkMode::FullHistory),
+            ..Default::default()
+        },
+    ));
+    tokio::select! {
+        ()=graph.held.cancelled()=>{},
+        result=&mut spawn=>panic!("spawn must reach held edge publication: {result:?}"),
+    }
+    runtime
+        .with_graph(move |graph| {
+            assert_ne!(
+                graph.graph().nodes["phase"].owner.as_deref(),
+                Some(parent.to_string().as_str())
+            );
+            assert!(
+                graph
+                    .graph()
+                    .assignments
+                    .values()
+                    .any(|assignment| assignment.state.is_active())
+            );
+            Ok(())
+        })
+        .await
+        .expect("graph binding precedes child creation");
+    drop(spawn);
+    graph.release.cancel();
+    assert_publication_closed(&harness, &graph, parent).await;
+    runtime
+        .with_graph(move |graph| {
+            assert_eq!(
+                graph.graph().nodes["phase"].owner.as_deref(),
+                Some(parent.to_string().as_str())
+            );
+            assert!(
+                graph
+                    .graph()
+                    .assignments
+                    .values()
+                    .all(|assignment| !assignment.state.is_active())
+            );
+            Ok(())
+        })
+        .await
+        .expect("unstarted ownership is returned");
+    thread
+        .shutdown_and_wait()
+        .await
+        .expect("shutdown test parent");
+}
+
+#[tokio::test]
+async fn graph_enabled_spawn_without_a_main_node_is_rejected_before_publication() {
+    let (harness, graph) =
+        publication_harness(SpawnEdgeFailure::ErrorAfterCommit, ThreadId::new).await;
+    let (parent, thread) = harness.start_thread().await;
+    let _runtime = enable_task_graph(&harness, parent, &thread).await;
+    let error = spawn_publication_child(&harness, parent)
+        .await
+        .expect_err("main node is required");
+    assert!(error.to_string().contains("task_graph_node"));
+    assert!(!graph.started.is_cancelled());
+    thread
+        .shutdown_and_wait()
+        .await
+        .expect("shutdown test parent");
+}
+
 async fn assert_publication_closed(
     harness: &AgentControlHarness,
     graph: &FaultingGraphStore,

@@ -618,7 +618,7 @@ impl LocalAgentControl {
 
     pub(super) async fn spawn_agent_internal(
         &self,
-        config: Config,
+        mut config: Config,
         initial_input: SpawnInitialInput,
         session_source: Option<SessionSource>,
         options: SpawnAgentOptions,
@@ -632,6 +632,50 @@ impl LocalAgentControl {
             .as_ref()
             .and_then(SessionSource::parent_thread_id)
             .or(options.parent_thread_id);
+        let graph_runtime = if let Some(parent) = parent_thread_id
+            && let Ok(parent) = state.get_thread(parent).await
+        {
+            if let Some(error) = parent
+                .thread_extension_data()
+                .get::<codex_task_graph::GraphUnavailable>()
+            {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Task Graph is unavailable: {}",
+                    error.0
+                )));
+            }
+            parent
+                .thread_extension_data()
+                .get::<codex_task_graph::GraphRuntime>()
+        } else {
+            None
+        };
+        let graph_parent = graph_runtime.clone().filter(|runtime| runtime.is_enabled());
+        if graph_runtime.is_none()
+            && config.features.enabled(Feature::TaskGraph)
+            && !config.ephemeral
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Task Graph spawn requires an available parent graph runtime".into(),
+            ));
+        }
+        if graph_parent.is_some()
+            && (options.task_graph_node.is_none()
+                || options.task_graph_operation_id.is_none()
+                || options.parent_turn_id.is_none())
+        {
+            return Err(CodexErr::InvalidRequest("Task Graph requires task_graph_node with id/expected_version and a captured spawn operation/turn".into()));
+        }
+        if graph_parent.is_none() && options.task_graph_node.is_some() {
+            return Err(CodexErr::InvalidRequest(
+                "enable Task Graph before delegating a graph node".into(),
+            ));
+        }
+        if graph_parent.is_some() {
+            let _ = config.features.enable(Feature::TaskGraph);
+        } else if graph_runtime.is_some() {
+            let _ = config.features.disable(Feature::TaskGraph);
+        }
         let multi_agent_version = state
             .effective_multi_agent_version_for_spawn(
                 &InitialHistory::New,
@@ -779,6 +823,29 @@ impl LocalAgentControl {
             membership,
             SpawnOwner::Local,
         );
+        let graph_child = if let Some(parent) = graph_parent {
+            Some(
+                pending_spawn
+                    .bind_task_graph(
+                        parent.as_ref().clone(),
+                        options
+                            .parent_turn_id
+                            .clone()
+                            .expect("validated graph turn"),
+                        options
+                            .task_graph_operation_id
+                            .clone()
+                            .expect("validated graph operation"),
+                        options
+                            .task_graph_node
+                            .clone()
+                            .expect("validated graph node"),
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
         let edge_write_started_at = Instant::now();
         let control = self.clone();
         let source = notification_source.clone();
@@ -847,6 +914,14 @@ impl LocalAgentControl {
             ..Default::default()
         };
         let input_admission_started_at = Instant::now();
+        if let Some(runtime) = &graph_child {
+            runtime
+                .spawn_input(codex_task_graph::SpawnInputState::Submitting)
+                .await
+                .map_err(|error| {
+                    CodexErr::Fatal(format!("could not prepare graph task input: {error}"))
+                })?;
+        }
         match initial_input {
             SpawnInitialInput::UserInput(input) => {
                 self.send_input(new_thread.thread_id, input, start_options)
@@ -864,6 +939,14 @@ impl LocalAgentControl {
                 .await
                 .map_err(|err| err.with_agent_context(AgentErrorContext::InputAdmission))?;
             }
+        }
+        if let Some(runtime) = &graph_child {
+            runtime
+                .spawn_input(codex_task_graph::SpawnInputState::Accepted)
+                .await
+                .map_err(|error| {
+                    CodexErr::Fatal(format!("could not acknowledge graph task input: {error}"))
+                })?;
         }
         let input_admission = input_admission_started_at.elapsed();
         // Keep provisional ownership through the final awaits. Commit and return to the

@@ -33,6 +33,9 @@ use futures::future::BoxFuture;
 use std::collections::HashSet;
 
 impl AgentControl for LocalAgentControl {
+    fn supports_task_graph_assignments(&self) -> bool {
+        true
+    }
     fn identity(&self) -> SessionId {
         self.session_id()
     }

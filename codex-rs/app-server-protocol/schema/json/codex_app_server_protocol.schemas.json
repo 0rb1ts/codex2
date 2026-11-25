@@ -739,6 +739,30 @@
             },
             "method": {
               "enum": [
+                "thread/taskGraph"
+              ],
+              "title": "Thread/taskGraphRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ThreadTaskGraphParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/taskGraphRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/v2/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/list"
               ],
               "title": "Thread/listRequestMethod",
@@ -23880,6 +23904,12 @@
                   "null"
                 ]
               },
+              "prompt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "reasoningEffort": {
                 "anyOf": [
                   {
@@ -26455,6 +26485,32 @@
           "threadId"
         ],
         "title": "ThreadStatusChangedNotification",
+        "type": "object"
+      },
+      "ThreadTaskGraphParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "request": true,
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "threadId"
+        ],
+        "title": "ThreadTaskGraphParams",
+        "type": "object"
+      },
+      "ThreadTaskGraphResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "result": true
+        },
+        "required": [
+          "result"
+        ],
+        "title": "ThreadTaskGraphResponse",
         "type": "object"
       },
       "ThreadTimelineEntry": {

@@ -29,7 +29,6 @@ pub(super) fn multi_agent_v2_handler(
         if let ToolSpec::Function(tool) = handler.spec()
             && let Some(properties) = tool.parameters.properties
         {
-            // Argument transport requires these markers even without server encryption config.
             for (name, schema) in *properties {
                 if schema.encrypted == Some(true) {
                     let property = parameters

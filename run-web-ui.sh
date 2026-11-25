@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/codex-rs/target}"
-cargo build --manifest-path "$root/codex-rs/Cargo.toml" -p codex-web-ui --bin codex-web -j "${CARGO_BUILD_JOBS:-2}"
+python3.11 "$root/scripts/build-codex2.py"
 
 runtime_dir="${XDG_CACHE_HOME:-$HOME/.cache}/codex-web-ui/bin"
 mkdir -p "$runtime_dir"

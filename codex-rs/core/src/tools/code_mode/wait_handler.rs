@@ -63,7 +63,9 @@ impl ToolExecutor<ToolInvocation> for CodeModeWaitHandler {
     where
         ToolInvocation: 'a,
     {
-        Box::pin(self.handle_call(invocation))
+        Box::pin(super::activity::record_activity(invocation, |invocation| {
+            self.handle_call(invocation)
+        }))
     }
 }
 
@@ -230,6 +232,10 @@ impl CodeModeWaitHandler {
 }
 
 impl CoreToolRuntime for CodeModeWaitHandler {
+    fn finishes_on_cancellation(&self) -> bool {
+        true
+    }
+
     fn pre_tool_use_payload(&self, _invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
         // Code-mode `wait` is runtime control for an existing code cell, not a
         // standalone user action. Tool calls made from code mode still flow

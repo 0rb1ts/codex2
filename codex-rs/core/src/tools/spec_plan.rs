@@ -106,6 +106,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
+    task_graph_enabled: bool,
     tool_policy: &'a codex_extension_api::ToolPolicy,
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
@@ -137,6 +138,11 @@ pub(crate) fn build_tool_router(
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
     let context = CoreToolPlanContext {
+        task_graph_enabled: session
+            .services
+            .thread_extension_data
+            .get::<codex_task_graph::GraphRuntime>()
+            .is_some_and(|runtime| runtime.is_enabled()),
         tool_policy: &session.tool_policy,
         turn_context,
         model_info,
@@ -334,6 +340,7 @@ pub(crate) fn build_core_tool_registry(
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
+        task_graph_enabled: turn_context.config.features.enabled(Feature::TaskGraph),
         turn_context,
         model_info,
         environments,
@@ -1515,6 +1522,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 multi_agent_v2_handler(
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {
+                            task_graph_enabled: context.task_graph_enabled,
                             available_models: turn_context.available_models.clone(),
                             multi_agent_version: turn_context.multi_agent_version,
                             model_catalog_in_context: turn_context
@@ -1607,6 +1615,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             };
             registry.add_with_exposure(
                 SpawnAgentHandler::new(SpawnAgentToolOptions {
+                    task_graph_enabled: context.task_graph_enabled,
                     available_models: turn_context.available_models.clone(),
                     multi_agent_version: turn_context.multi_agent_version,
                     model_catalog_in_context: turn_context

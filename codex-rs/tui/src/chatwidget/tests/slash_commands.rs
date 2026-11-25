@@ -186,6 +186,17 @@ async fn service_tier_commands_lowercase_catalog_names() {
 }
 
 #[tokio::test]
+async fn task_graph_slash_command_opens_view_without_submitting_to_model() {
+    let (mut chat, mut events, mut ops) = make_chatwidget_manual(None).await;
+    chat.dispatch_command(SlashCommand::Graph);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::OpenTaskGraph))
+    );
+    assert!(ops.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn slash_compact_eagerly_queues_follow_up_before_turn_start() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 

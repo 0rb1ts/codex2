@@ -3424,6 +3424,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     );
 
     let dynamic_tool_call_item = TurnItem::DynamicToolCall(DynamicToolCallItem {
+        executed_internally: false,
         id: "dynamic-1".to_string(),
         namespace: Some("apps".to_string()),
         tool: "lookup".to_string(),
@@ -3510,6 +3511,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     );
 
     let sub_agent_activity_item = TurnItem::SubAgentActivity(SubAgentActivityItem {
+        prompt: Some("Inspect task graph ownership".into()),
         model: Some("gpt-5".into()),
         reasoning_effort: Some(ReasoningEffort::High),
         id: "activity-1".to_string(),
@@ -3523,6 +3525,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     assert_eq!(
         ThreadItemPayload::from(sub_agent_activity_item),
         ThreadItemPayload::SubAgentActivity {
+            prompt: Some("Inspect task graph ownership".into()),
             model: Some("gpt-5".into()),
             reasoning_effort: Some(ReasoningEffort::High),
             id: "activity-1".to_string(),

@@ -427,6 +427,11 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn dismiss_bottom_pane_view(&mut self, view_id: &'static str) {
+        self.bottom_pane.dismiss_view_by_id(view_id);
+        self.request_redraw();
+    }
+
     pub(crate) fn replace_bottom_pane_view_if_present(
         &mut self,
         view_id: &'static str,

@@ -83,6 +83,13 @@ pub(crate) fn thread_extensions(
         codex_queue_extension::install(&mut builder, queue_service);
     }
     codex_history_notes_extension::install(&mut builder, auth_manager.clone());
+    codex_task_graph_extension::install(&mut builder, |config: &Config| {
+        codex_task_graph_extension::GraphConfig {
+            home: config.codex_home.to_path_buf(),
+            enabled: config.features.enabled(codex_features::Feature::TaskGraph),
+            ephemeral: config.ephemeral,
+        }
+    });
     codex_core::install_agent_message_board(&mut builder, thread_manager.clone());
     if let Some(state_db) = state_db {
         codex_goal_extension::install_with_backend(

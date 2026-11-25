@@ -1110,14 +1110,16 @@ pub(crate) async fn apply_bespoke_event_handling(
                 _ => true,
             };
             let dynamic_tool_call_params = match &event.item {
-                CoreTurnItem::DynamicToolCall(item) => Some(DynamicToolCallParams {
-                    thread_id: conversation_id.to_string(),
-                    turn_id: event.turn_id.clone(),
-                    call_id: item.id.clone(),
-                    namespace: item.namespace.clone(),
-                    tool: item.tool.clone(),
-                    arguments: item.arguments.clone(),
-                }),
+                CoreTurnItem::DynamicToolCall(item) if !item.executed_internally => {
+                    Some(DynamicToolCallParams {
+                        thread_id: conversation_id.to_string(),
+                        turn_id: event.turn_id.clone(),
+                        call_id: item.id.clone(),
+                        namespace: item.namespace.clone(),
+                        tool: item.tool.clone(),
+                        arguments: item.arguments.clone(),
+                    })
+                }
                 _ => None,
             };
             if should_emit {
@@ -3335,6 +3337,7 @@ mod tests {
                     thread_id: conversation_id,
                     turn_id: "turn-1".to_string(),
                     item: CoreTurnItem::SubAgentActivity(SubAgentActivityItem {
+                        prompt: None,
                         model: None,
                         reasoning_effort: None,
                         id: "activity-1".to_string(),
@@ -3373,6 +3376,7 @@ mod tests {
                 conversation_id.to_string(),
                 "turn-1".to_string(),
                 ThreadItemPayload::SubAgentActivity {
+                    prompt: None,
                     model: None,
                     reasoning_effort: None,
                     id: "activity-1".to_string(),
@@ -3389,6 +3393,15 @@ mod tests {
 
     #[tokio::test]
     async fn canonical_dynamic_tool_start_emits_item_and_requests_client() -> Result<()> {
+        assert_dynamic_tool_start_requests_client(false).await
+    }
+
+    #[tokio::test]
+    async fn internal_dynamic_tool_start_emits_item_without_requesting_client() -> Result<()> {
+        assert_dynamic_tool_start_requests_client(true).await
+    }
+
+    async fn assert_dynamic_tool_start_requests_client(executed_internally: bool) -> Result<()> {
         let codex_home = TempDir::new()?;
         let config = load_default_config_for_test(&codex_home).await;
         let thread_manager = Arc::new(
@@ -3424,6 +3437,7 @@ mod tests {
                     thread_id: conversation_id,
                     turn_id: "turn-1".to_string(),
                     item: CoreTurnItem::DynamicToolCall(DynamicToolCallItem {
+                        executed_internally,
                         id: "dynamic-1".to_string(),
                         namespace: Some("apps".to_string()),
                         tool: "lookup".to_string(),
@@ -3451,6 +3465,11 @@ mod tests {
             bail!("unexpected message: {item_started:?}");
         };
         assert_eq!(payload.item.id(), "dynamic-1");
+
+        if executed_internally {
+            assert!(rx.try_recv().is_err());
+            return Ok(());
+        }
 
         let request = recv_broadcast_message(&mut rx).await?;
         let OutgoingMessage::Request(ServerRequest::DynamicToolCall { params, .. }) = request

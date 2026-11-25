@@ -438,6 +438,7 @@ impl CollabAgentToolCallItem {
 impl SubAgentActivityItem {
     pub(crate) fn as_legacy_event(&self, occurred_at_ms: i64) -> EventMsg {
         EventMsg::SubAgentActivity(SubAgentActivityEvent {
+            prompt: self.prompt.clone(),
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             event_id: self.id.clone(),
@@ -604,6 +605,7 @@ impl HasLegacyEvent for ItemStartedEvent {
             TurnItem::CommandExecution(item) => {
                 vec![item.as_legacy_begin_event(self.turn_id.clone(), self.started_at_ms)]
             }
+            TurnItem::DynamicToolCall(item) if item.executed_internally => Vec::new(),
             TurnItem::DynamicToolCall(item) => {
                 vec![item.as_legacy_request_event(self.turn_id.clone(), self.started_at_ms)]
             }
@@ -631,6 +633,7 @@ impl HasLegacyEvent for ItemCompletedEvent {
                 .as_legacy_end_event(self.turn_id.clone(), self.completed_at_ms)
                 .into_iter()
                 .collect(),
+            TurnItem::DynamicToolCall(item) if item.executed_internally => Vec::new(),
             TurnItem::DynamicToolCall(item) => item
                 .as_legacy_response_event(self.turn_id.clone(), self.completed_at_ms)
                 .into_iter()

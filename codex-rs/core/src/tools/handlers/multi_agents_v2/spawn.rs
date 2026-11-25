@@ -115,6 +115,23 @@ async fn handle_spawn_agent(
     let args: SpawnAgentArgs = parse_arguments(&arguments)?;
     let fork_mode = args.fork_mode()?;
     let message = message_content(args.message)?;
+    let message = agent_message_from_tool(message, &source);
+    let prompt = visible_task_prompt(&message);
+    let task_graph_node = match (
+        args.task_graph_node,
+        session
+            .services
+            .thread_extension_data
+            .get::<codex_task_graph::GraphRuntime>(),
+    ) {
+        (None, Some(runtime)) if runtime.is_enabled() => Some(
+            runtime
+                .node_for_task_name(&args.task_name)
+                .await
+                .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?,
+        ),
+        (node, _) => node,
+    };
     let role_name = args
         .agent_type
         .as_deref()
@@ -126,8 +143,9 @@ async fn handle_spawn_agent(
         &step_context,
         &call_id,
         ThreadSpawnRequest {
+            task_graph_node,
             task_name: args.task_name,
-            message: agent_message_from_tool(message, &source),
+            message,
             fork_mode: fork_mode.clone(),
             agent_type: args.agent_type.clone(),
             model: args.model,
@@ -163,6 +181,7 @@ async fn handle_spawn_agent(
         &session,
         turn,
         SubAgentActivityItem {
+            prompt,
             model: Some(agent_snapshot.model.clone()),
             reasoning_effort: agent_snapshot.reasoning_effort.clone(),
             id: call_id,
@@ -192,6 +211,34 @@ async fn handle_spawn_agent(
     Ok((output, new_thread_id, agent_status, agent_snapshot))
 }
 
+fn visible_task_prompt(message: &AgentMessage) -> Option<String> {
+    match message {
+        AgentMessage::Plaintext(text) => Some(text.clone()),
+        AgentMessage::Encrypted(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod task_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_task_is_available_to_the_ui() {
+        assert_eq!(
+            visible_task_prompt(&AgentMessage::Plaintext("Review ownership".into())),
+            Some("Review ownership".into())
+        );
+    }
+
+    #[test]
+    fn encrypted_task_is_not_exposed_as_a_ui_prompt() {
+        assert_eq!(
+            visible_task_prompt(&AgentMessage::Encrypted("encrypted-content".into())),
+            None
+        );
+    }
+}
+
 impl CoreToolRuntime for Handler {
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         matches!(payload, ToolPayload::Function { .. })
@@ -201,6 +248,7 @@ impl CoreToolRuntime for Handler {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpawnAgentArgs {
+    task_graph_node: Option<codex_task_graph::SpawnNode>,
     message: String,
     task_name: String,
     agent_type: Option<String>,

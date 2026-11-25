@@ -3,12 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild vendor.js --bundle --format=iife --global-name=CodexMarkdown --minify --legal-comments=eof --outfile=../static/vendor.js",
+    "build": "node build.mjs",
     "test": "playwright test"
   },
   "dependencies": {
+    "cytoscape": "3.34.4",
+    "cytoscape-dagre": "4.0.1",
     "diff": "9.0.0",
     "dompurify": "3.4.16",
+    "katex": "0.19.1",
     "marked": "18.1.0"
   },
   "devDependencies": {

@@ -7,6 +7,7 @@ const SESSION_CACHE_LIMIT = 12;
 const DRAFT_STORAGE_PREFIX = "codex.web.draft.";
 const TURN_HYDRATION_CONCURRENCY = 2;
 const TURN_HYDRATION_PAGE_SIZE = 100;
+const MATH_FORMAT_INSTRUCTIONS = "For mathematical expressions in answers, use $...$ for inline math and $$...$$ for display math with valid LaTeX. Do not use backticks or code fences to format mathematics. Keep actual code in code fences and code identifiers in backticks. This is a presentation preference, not a request to add mathematics to non-mathematical answers.";
 if (embeddedThreadId) document.body.classList.add("embedded-question", "sidebar-collapsed");
 if (embeddedAgent) document.body.classList.add("embedded-agent");
 
@@ -87,16 +88,28 @@ const state = {
   messageIndex: null,
   questionContext: null,
   expandWorking: localStorage.getItem("codex.web.expandWorking") === "true",
+  mathInInlineCode: localStorage.getItem("codex.web.mathInInlineCode") === "true",
+  mathInCodeBlocks: localStorage.getItem("codex.web.mathInCodeBlocks") === "true",
+  mathOutputFormat: localStorage.getItem("codex.web.mathOutputFormat") !== "false",
   approvalPolicy: localStorage.getItem("codex.web.approvalPolicy") || "",
+  newSessionPermissions: localStorage.getItem("codex.web.permissions") || "",
   newSessionModel: localStorage.getItem("codex.web.newSessionModel") || "",
   newSessionEffort: localStorage.getItem("codex.web.newSessionEffort") || "",
 };
+
+const permissionPresets = [
+  { id: ":read-only", label: "Read Only", sandbox: "readOnly", approval: "on-request", detail: "Read files. Ask before editing files or accessing the network." },
+  { id: ":workspace", label: "Default", sandbox: "workspaceWrite", approval: "on-request", detail: "Read, edit and run commands in the workspace. Ask for additional access." },
+  { id: ":danger-full-access", label: "Full Access", sandbox: "dangerFullAccess", approval: "never", detail: "Read, edit and run commands outside the workspace and access the network without asking." },
+];
+const pendingPermissionUpdates = new Map();
 
 const $ = (selector) => document.querySelector(selector);
 const icon = (name, className = "") => `<svg class="ui-icon${className ? ` ${className}` : ""}" aria-hidden="true"><use href="#icon-${name}" /></svg>`;
 const esc = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char]));
+CodexTranscript.setMathOptions({ inlineCode: state.mathInInlineCode, codeBlocks: state.mathInCodeBlocks });
 const transcript = new CodexTranscript.View($("#conversation"), $("#follow-latest"));
 
 function touchCacheEntry(cache, key, value) {
@@ -199,7 +212,7 @@ function rememberTurn(runtime, turn) {
   const previous = runtime.turns.get(turn.id) || {};
   const startedAt = turn.startedAt != null ? turn.startedAt * 1000 : previous.startedAt ?? (turn.status === "inProgress" ? Date.now() : null);
   const completedAt = turn.completedAt != null ? turn.completedAt * 1000 : previous.completedAt ?? (turn.status !== "inProgress" && previous.status === "inProgress" ? Date.now() : null);
-  runtime.turns.set(turn.id, { status: turn.status, startedAt, completedAt, itemsView: turn.itemsView || previous.itemsView,
+  runtime.turns.set(turn.id, { status: turn.status, startedAt, completedAt, error: turn.error ?? previous.error, itemsView: turn.itemsView || previous.itemsView,
     durationMs: turn.durationMs ?? previous.durationMs ?? (startedAt != null && completedAt != null ? completedAt - startedAt : null) });
 }
 
@@ -238,6 +251,13 @@ function scheduleChatRender() {
   });
 }
 
+function turnErrorText(error) {
+  if (!error) return "";
+  if (typeof error === "string") return error;
+  const info = error.codexErrorInfo === "other" ? null : error.codexErrorInfo;
+  return [error.message, error.additionalDetails, info ? JSON.stringify(info, null, 2) : ""].filter(Boolean).join("\n\n");
+}
+
 function hydrateTurnItems(turns, { placeholders = false } = {}) {
   return turns.flatMap((turn) => {
     let sawUserMessage = false;
@@ -260,7 +280,7 @@ function hydrateTurnItems(turns, { placeholders = false } = {}) {
       };
       items.splice(finalIndex >= 0 ? finalIndex : items.length, 0, placeholder);
     }
-    if (["failed", "interrupted"].includes(turn.status)) items.push({ turnId: turn.id, item: { id: `turn-status-${turn.id}`, type: "turnStatus", status: turn.status, message: turn.error?.message } });
+    if (["failed", "interrupted"].includes(turn.status)) items.push({ turnId: turn.id, item: { id: `turn-status-${turn.id}`, type: "turnStatus", status: turn.status, message: turnErrorText(turn.error) } });
     return items;
   });
 }
@@ -270,12 +290,12 @@ function workPlaceholder(threadId, turnId) {
   return state.items.find((entry) => entry.turnId === turnId && entry.item.type === "workPlaceholder") || null;
 }
 
-function setTurnHydrationStatus(threadId, turnId, status) {
+function setTurnHydrationStatus(threadId, turnId, status, error = "") {
   const runtime = state.runtimes.get(threadId);
   runtime?.turnHydration.set(turnId, status);
   const placeholder = workPlaceholder(threadId, turnId);
   if (placeholder) {
-    placeholder.item = { ...placeholder.item, hydrationStatus: status };
+    placeholder.item = { ...placeholder.item, hydrationStatus: status, error };
     placeholder.revision = (placeholder.revision || 0) + 1;
   }
 }
@@ -290,6 +310,7 @@ function replaceHydratedTurn(threadId, turnId, items) {
     startedAt: metadata.startedAt == null ? null : metadata.startedAt / 1000,
     completedAt: metadata.completedAt == null ? null : metadata.completedAt / 1000,
     durationMs: metadata.durationMs,
+    error: metadata.error,
     itemsView: "full",
     items,
   }]);
@@ -362,7 +383,7 @@ function pumpTurnHydrationQueue() {
       })
       .catch((error) => {
         if (task.threadId === state.activeThread?.thread?.id) {
-          setTurnHydrationStatus(task.threadId, task.turnId, "failed");
+          setTurnHydrationStatus(task.threadId, task.turnId, "failed", error.message);
           renderConversation(true);
           console.warn(`Could not load activity for ${task.turnId}`, error);
         }
@@ -379,6 +400,7 @@ function requestTurnHydration(turnId, priority = 50) {
   const runtime = runtimeFor(threadId);
   if (!threadId || !runtime || !workPlaceholder(threadId, turnId)) return;
   const status = runtime.turnHydration.get(turnId);
+  if (status === "failed" && priority < 100) return;
   if (["queued", "loading", "full"].includes(status)) {
     const queued = state.turnHydrationQueue.find((task) => task.threadId === threadId && task.turnId === turnId);
     if (queued) queued.priority = Math.max(queued.priority, priority);
@@ -461,7 +483,12 @@ class JsonRpc {
 
 function setConnection(mode, label) {
   state.connected = mode === "online";
+  if (!state.connected) {
+    for (const pending of pendingPermissionUpdates.values()) pending.reject(new Error("Disconnected before permissions were confirmed. Reconnect and check the session settings."));
+    pendingPermissionUpdates.clear();
+  }
   agentsView.connection(state.connected);
+  graphView.connection(state.connected);
   const dot = $("#connection-dot");
   dot.className = `status-dot ${mode}`;
   $("#connection-label").textContent = label || (mode === "online" ? "Connected" : "Connecting");
@@ -478,13 +505,17 @@ function syncThemeControl() {
   button.title = label;
   button.setAttribute("aria-label", label);
   button.setAttribute("aria-pressed", String(dark));
+  syncGlobalSettings();
 }
 
-function toggleTheme() {
-  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
   try { localStorage.setItem("codex.web.theme", theme); } catch {}
   syncThemeControl();
+}
+
+function toggleTheme() {
+  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 }
 
 function syncWorkViewControl() {
@@ -493,14 +524,20 @@ function syncWorkViewControl() {
   button.title = label;
   button.setAttribute("aria-label", label);
   button.setAttribute("aria-pressed", String(state.expandWorking));
+  syncGlobalSettings();
 }
 
-function toggleWorkView() {
-  state.expandWorking = !state.expandWorking;
-  try { localStorage.setItem("codex.web.expandWorking", String(state.expandWorking)); } catch {}
+function setWorkView(expanded) {
+  if (state.expandWorking === expanded) return;
+  state.expandWorking = expanded;
   syncWorkViewControl();
   renderConversation();
   if (state.expandWorking) hydrateLoadedTurnDetails();
+}
+
+function toggleWorkView() {
+  setWorkView(!state.expandWorking);
+  try { localStorage.setItem("codex.web.expandWorking", String(state.expandWorking)); } catch {}
 }
 
 function toast(message, kind = "info") {
@@ -570,8 +607,10 @@ async function connect() {
 }
 
 const questionPane = { ticket: 0, threadId: null, rootId: null, tabsByRoot: new Map(), closedByRoot: new Map(), drafts: new Map(), argument: "", token: null, configured: false };
+const graphView = new CodexGraph.Controller({ api, openAgent: threadId => agentsView.openAgent(threadId), onDefaultChange: syncGlobalSettings });
 const agentsView = new CodexAgents.Controller({
   api,
+  onChange: () => { if (state.items.some(entry => ["subAgentActivity", "collabAgentToolCall"].includes(entry.item.type))) renderConversation(true); },
   closeQuestion: closeQuestionPane,
   closeSidebar: closeMobileSidebar,
   capturePosition: () => ({ threadId: state.activeThread?.thread?.id, anchor: transcript.captureAnchor(), follow: transcript.follow }),
@@ -1258,7 +1297,7 @@ function renderSessionStatus() {
     ["Model", data.model || thread.model || "Server default"],
     ["Reasoning", data.reasoningEffort || thread.reasoningEffort || "Default"],
     ["Provider", data.modelProvider || thread.modelProvider || "Unavailable"],
-    ["Approval", policyLabel(data.approvalPolicy || state.approvalPolicy)],
+    ["Approval", policyLabel(data.approvalPolicy)],
     ["Sandbox", sandbox],
     ["Run state", runtime.running ? "Working" : "Ready"],
     ["Loaded turns", String(runtime.turns.size)],
@@ -1419,6 +1458,7 @@ function renderAccount() {
   $("#account-plan").textContent = !state.connected ? "App-server disconnected"
     : state.accountError ? "Account unavailable"
     : account?.planType || (account?.type === "apiKey" ? "API key authentication" : account?.type || (state.requiresOpenaiAuth === false ? "Provider authentication" : "Not signed in"));
+  syncGlobalSettings();
 }
 
 async function loadAccount() {
@@ -1865,10 +1905,11 @@ function renderHeader() {
   syncRuntime();
   const data = state.activeThread;
   const thread = data?.thread;
+  graphView.setThread(thread?.id, state.connected, state.running);
   $("#thread-title").textContent = thread ? (thread.name || thread.preview || "Untitled session") : "No session selected";
   $("#thread-path").textContent = thread?.cwd || "Choose a project session or start a new one";
   $("#composer-directory").textContent = thread?.cwd || "";
-  $("#approval-policy-label").textContent = policyLabel(data?.approvalPolicy || state.approvalPolicy);
+  $("#approval-policy-label").textContent = permissionLabel(data);
   $("#stop-turn").hidden = !state.running;
   $("#stop-turn").disabled = !state.rpc || !state.turnId || Boolean(runtimeFor()?.stopping) || Boolean(data?.historyReadOnly);
   $("#send-turn").hidden = false;
@@ -1915,6 +1956,8 @@ function renderConversation(history = false) {
     hasOlder: Boolean(state.threadTurnsCursor),
     loadingOlder: state.loadingOlderTurns,
     expandWork: state.expandWorking,
+    agentInfo: threadId => agentsView.describe(threadId),
+    agentsRevision: agentsView.revision,
     onWorkOpen: (turnId) => requestTurnHydration(turnId, 100),
     onWorkPrefetch: (turnId) => requestTurnHydration(turnId, 40),
     history,
@@ -1933,6 +1976,26 @@ function closeMobileSidebar() {
 
 function handleNotification(method, params) {
   agentsView.observe(method, params);
+  if (method === "thread/settings/updated") {
+    const settings = params.threadSettings;
+    if (!settings) return;
+    if (state.activeThread?.thread?.id === params.threadId) {
+      Object.assign(state.activeThread, {
+        approvalPolicy: settings.approvalPolicy,
+        sandbox: settings.sandboxPolicy,
+        activePermissionProfile: settings.activePermissionProfile,
+      });
+      renderHeader();
+      renderSessionStatus();
+    }
+    const pending = pendingPermissionUpdates.get(params.threadId);
+    if (pending
+      && (!pending.params.permissions || settings.activePermissionProfile?.id === pending.params.permissions)
+      && (!pending.params.approvalPolicy || settings.approvalPolicy === pending.params.approvalPolicy)) {
+      pending.resolve(settings);
+    }
+    return;
+  }
   if (embeddedAgent && params.threadId === embeddedThreadId && ["turn/started", "turn/completed", "thread/status/changed", "thread/closed"].includes(method)) postToParent({ type: "codex:agent-event", method, params: { threadId: params.threadId, status: params.status, ...(params.turn ? { turn: { id: params.turn.id, status: params.turn.status } } : {}) } });
   if (method === "account/login/completed") {
     state.loginCompletions.set(params.loginId, params);
@@ -2045,7 +2108,7 @@ function handleNotification(method, params) {
         state.items = state.items.map((entry) => entry.turnId === params.turn.id ? { ...entry, live: false,
           interrupted: params.turn.status === "interrupted" && entry.live,
           item: entry.item.status === "inProgress" ? { ...entry.item, status: params.turn.status } : entry.item } : entry);
-        if (["failed", "interrupted"].includes(params.turn.status)) upsertItem({ id: `turn-status-${params.turn.id}`, type: "turnStatus", status: params.turn.status, message: params.turn.error?.message }, { turnId: params.turn.id });
+        if (["failed", "interrupted"].includes(params.turn.status)) upsertItem({ id: `turn-status-${params.turn.id}`, type: "turnStatus", status: params.turn.status, message: turnErrorText(params.turn.error) }, { turnId: params.turn.id });
         break;
       case "item/started":
       case "item/completed":
@@ -2088,6 +2151,7 @@ function handleNotification(method, params) {
         if (params.plan) upsertItem({ type: "planUpdate", id: `plan-${params.turnId}`, steps: params.plan, explanation: params.explanation }, { turnId: params.turnId });
         break;
       case "error":
+        upsertItem({ id: `turn-error-${params.turnId || runtime?.turnId || "session"}`, type: "turnStatus", status: "failed", willRetry: params.willRetry, message: turnErrorText(params.error) || "App-server reported an error" }, { turnId: params.turnId || runtime?.turnId });
         toast(params.error?.message || "App-server reported an error", "error");
         break;
       default:
@@ -2141,7 +2205,7 @@ function appendItemOutput(params) {
 }
 
 function mergeTurnItems(turn) {
-  for (const item of turn.items || []) agentsView.observeItem(item, state.activeThread?.thread?.id, true);
+  for (const item of turn.items || []) agentsView.observeItem(item, state.activeThread?.thread?.id, true, turn.id);
   for (const entry of hydrateTurnItems([turn])) {
     if (entry.item.clientId) {
       runtimeFor()?.pending.delete(entry.item.clientId);
@@ -2250,7 +2314,7 @@ async function openThread(threadId, preservePosition = false) {
     if (embeddedAgent && response.thread.canAcceptDirectInput == null) response.thread.canAcceptDirectInput = false;
     agentsView.observeThread(response.thread);
     if (!embeddedAgent) agentsView.setRoot(response.thread);
-    for (const turn of turns) for (const item of turn.items || []) agentsView.observeItem(item, threadId, true);
+    for (const turn of turns) for (const item of turn.items || []) agentsView.observeItem(item, threadId, true, turn.id);
     if (state.activeThread?.thread?.id !== threadId) {
       saveSessionDraft(state.activeThread?.thread?.id || "__new__", { text: $("#composer-input").value, images: state.pendingImages });
       const draft = loadSessionDraft(threadId);
@@ -2384,10 +2448,21 @@ async function startThread(path, firstMessage = "") {
   state.threadOpenTarget = openTarget;
   state.creating = true;
   try {
+    let formatting = {};
+    if (state.mathOutputFormat) {
+      const config = await api("config/read", { includeLayers: false, cwd });
+      if (requestId !== state.threadOpenRequestId) return;
+      if (!config.config || typeof config.config !== "object") throw new Error("Cannot load the effective project configuration safely.");
+      const existing = config.config?.developer_instructions;
+      if (existing != null && typeof existing !== "string") throw new Error("Cannot safely preserve the existing developer instructions.");
+      formatting = { developerInstructions: [existing, MATH_FORMAT_INSTRUCTIONS].filter(Boolean).join("\n\n") };
+    }
     const response = await api("thread/start", {
       cwd,
       ...(state.approvalPolicy ? { approvalPolicy: state.approvalPolicy } : {}),
+      ...(permissionPresets.some(preset => preset.id === state.newSessionPermissions) ? { permissions: state.newSessionPermissions } : {}),
       model: model || undefined,
+      ...formatting,
     });
     if (requestId !== state.threadOpenRequestId) {
       unsubscribeInactiveThread(response.thread?.id);
@@ -2610,20 +2685,20 @@ async function setThreadModel(model, effort) {
   } catch (error) { toast(error.message, "error"); }
 }
 
-async function setApprovalPolicy(policy) {
-  state.approvalPolicy = policy || "";
-  if (state.approvalPolicy) localStorage.setItem("codex.web.approvalPolicy", state.approvalPolicy);
-  else localStorage.removeItem("codex.web.approvalPolicy");
-  if (state.activeThread && state.approvalPolicy) {
-    try {
-      await api("thread/settings/update", { threadId: state.activeThread.thread.id, approvalPolicy: state.approvalPolicy });
-      state.activeThread.approvalPolicy = state.approvalPolicy;
-    } catch (error) { toast(error.message, "error"); }
-  } else if (state.activeThread) {
-    toast("New sessions will inherit the server default; this session keeps its current policy");
+async function updateSessionPermissions(threadId, params) {
+  if (pendingPermissionUpdates.has(threadId)) throw new Error("A permission change is already pending for this session.");
+  let timer;
+  const confirmed = new Promise((resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error("The backend has not confirmed the permission change. Reopen the session to check its current settings.")), 15000);
+    pendingPermissionUpdates.set(threadId, { params, resolve, reject });
+  });
+  try {
+    const [, settings] = await Promise.all([api("thread/settings/update", { threadId, ...params }), confirmed]);
+    return settings;
+  } finally {
+    window.clearTimeout(timer);
+    pendingPermissionUpdates.delete(threadId);
   }
-  $("#approval-policy-label").textContent = policyLabel(state.activeThread?.approvalPolicy || state.approvalPolicy);
-  closeDialog();
 }
 
 function bindDirectoryAutocomplete(input, suggestions) {
@@ -2634,14 +2709,30 @@ function bindDirectoryAutocomplete(input, suggestions) {
   let controller = null;
   let matches = [];
   let selectedIndex = -1;
+  let renderedValue = null;
+  let renderedHTML = "";
+
+  const resetSelection = () => {
+    selectedIndex = -1;
+    input.removeAttribute("aria-activedescendant");
+    suggestions.querySelectorAll(".directory-option.active").forEach((option) => {
+      option.classList.remove("active");
+      option.setAttribute("aria-selected", "false");
+    });
+  };
 
   const hideSuggestions = () => {
+    window.clearTimeout(lookupTimer);
+    controller?.abort();
+    lookupVersion += 1;
     suggestions.hidden = true;
     suggestions.innerHTML = "";
+    renderedHTML = "";
+    suggestions.removeAttribute("aria-busy");
     input.setAttribute("aria-expanded", "false");
-    input.removeAttribute("aria-activedescendant");
     matches = [];
-    selectedIndex = -1;
+    renderedValue = null;
+    resetSelection();
   };
 
   const renderSuggestions = (directories, parent, prefix, message = "") => {
@@ -2649,7 +2740,7 @@ function bindDirectoryAutocomplete(input, suggestions) {
       name,
       path: `${parent.endsWith("/") ? parent : `${parent}/`}${name}/`,
     }));
-    selectedIndex = -1;
+    resetSelection();
     const rows = matches.map(({ name, path }, index) => {
       const emphasized = prefix && name.startsWith(prefix)
         ? `<strong>${esc(name.slice(0, prefix.length))}</strong>${esc(name.slice(prefix.length))}`
@@ -2659,7 +2750,11 @@ function bindDirectoryAutocomplete(input, suggestions) {
     const empty = !rows
       ? `<div class="directory-empty">${esc(message || "No matching directories")}</div>`
       : "";
-    suggestions.innerHTML = `${rows}${empty}`;
+    const html = `${rows}${empty}`;
+    if (renderedHTML !== html) suggestions.innerHTML = html;
+    renderedHTML = html;
+    renderedValue = input.value;
+    suggestions.removeAttribute("aria-busy");
     suggestions.hidden = false;
     input.setAttribute("aria-expanded", "true");
   };
@@ -2674,7 +2769,10 @@ function bindDirectoryAutocomplete(input, suggestions) {
     const version = ++lookupVersion;
     controller?.abort();
     controller = new AbortController();
-    suggestions.innerHTML = `<div class="directory-empty">Loading directories…</div>`;
+    if (suggestions.hidden || !suggestions.hasChildNodes()) {
+      suggestions.innerHTML = `<div class="directory-empty">Loading directories…</div>`;
+    }
+    suggestions.setAttribute("aria-busy", "true");
     suggestions.hidden = false;
     input.setAttribute("aria-expanded", "true");
     try {
@@ -2687,13 +2785,13 @@ function bindDirectoryAutocomplete(input, suggestions) {
       if (!response.ok) throw new Error(typeof payload === "string" ? payload : "Could not read this directory");
       renderSuggestions(payload.directories || [], parent, prefix);
     } catch (error) {
-      if (error.name === "AbortError" || version !== lookupVersion) return;
+      if (error.name === "AbortError" || version !== lookupVersion || !input.isConnected || input.value !== value) return;
       renderSuggestions([], parent, prefix, error.message || "Could not read this directory");
     }
   };
 
   const activateSuggestion = (index) => {
-    if (!matches.length) return;
+    if (!matches.length || renderedValue !== input.value) return;
     selectedIndex = (index + matches.length) % matches.length;
     suggestions.querySelectorAll(".directory-option").forEach((option, optionIndex) => {
       const selected = optionIndex === selectedIndex;
@@ -2709,8 +2807,13 @@ function bindDirectoryAutocomplete(input, suggestions) {
     window.clearTimeout(lookupTimer);
     controller?.abort();
     lookupVersion += 1;
-    hideSuggestions();
-    if (input.value.startsWith("/")) lookupTimer = window.setTimeout(loadSuggestions, 100);
+    resetSelection();
+    if (input.value.startsWith("/")) {
+      suggestions.setAttribute("aria-busy", "true");
+      lookupTimer = window.setTimeout(loadSuggestions, 100);
+    } else {
+      hideSuggestions();
+    }
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown" && matches.length) {
@@ -2727,20 +2830,20 @@ function bindDirectoryAutocomplete(input, suggestions) {
       event.preventDefault();
       startThread(input.value);
     } else if (event.key === "Escape" && !suggestions.hidden) {
+      event.preventDefault();
       event.stopPropagation();
       hideSuggestions();
     }
   });
   suggestions.addEventListener("click", (event) => {
     const option = event.target.closest("[data-directory-path]");
-    if (!option) return;
+    if (!option || renderedValue !== input.value) return;
     input.value = option.dataset.directoryPath;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.focus();
   });
   input.closest(".modal-dialog")?.addEventListener("close", () => {
-    window.clearTimeout(lookupTimer);
-    controller?.abort();
+    hideSuggestions();
   }, { once: true });
   if (input.value.startsWith("/")) input.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -2924,14 +3027,80 @@ async function deleteSelectedProjectThreads(threads, name) {
 }
 
 function openApprovalPolicyMenu() {
-  const options = [
-    ["", "Server default", "New sessions inherit the policy from the local Codex configuration."],
-    ["untrusted", "Untrusted", "Ask before running commands outside the trusted workspace."],
-    ["on-request", "On request", "Allow routine work and ask when Codex needs more access."],
-    ["never", "Never ask", "Do not request approval during turns."],
-  ];
-  const current = state.activeThread?.approvalPolicy || state.approvalPolicy;
-  showDialog(`<div class="dialog-heading"><span class="eyebrow">PERMISSIONS</span><h2>Approval policy</h2></div><div class="policy-options">${options.map(([value, title, detail]) => `<button data-policy="${value}" class="policy-option${current === value ? " current" : ""}"><span class="policy-radio"></span><span><strong>${title}</strong><small>${detail}</small></span></button>`).join("")}</div><div class="dialog-actions"><button class="quiet-button" data-close-dialog>Close</button></div>`);
+  const session = state.activeThread;
+  const threadId = session?.thread?.id;
+  const profileId = session?.activePermissionProfile?.id;
+  const currentPermissions = session
+    ? (profileId ? permissionPresets.find(preset => preset.id === profileId)?.id : permissionPresets.find(preset => preset.sandbox === session.sandbox?.type)?.id) || ""
+    : state.newSessionPermissions;
+  const currentApproval = session ? session.approvalPolicy : state.approvalPolicy;
+  const readOnly = session?.historyReadOnly || (embeddedAgent && session?.thread?.canAcceptDirectInput === false);
+  let usePreset = false;
+  const approvalOptions = [["untrusted", "Untrusted"], ["on-request", "On request"], ["never", "Never ask"]];
+  showDialog(`<div class="dialog-heading"><span class="eyebrow">PERMISSIONS</span><h2>Sandbox and approvals</h2></div>
+    <form id="permissions-form"><p class="permissions-note">${readOnly ? "This agent is managed by its parent. Its permissions cannot be changed here." : threadId ? "Applies to this session's subsequent tool executions. New session defaults are unchanged." : "Defaults for new sessions in this browser. Existing sessions are unchanged."}</p>
+    <fieldset ${readOnly || !state.connected ? "disabled" : ""}><div class="policy-options">${permissionPresets.map(preset => `<button type="button" data-permission-preset="${esc(preset.id)}" class="policy-option"><span class="policy-radio"></span><span><strong>${preset.label}</strong><small>${preset.detail}</small></span></button>`).join("")}</div>
+    <div class="permissions-fields"><label>Sandbox<select id="permission-profile"><option value="">${threadId ? "Keep current permissions" : "Server default"}</option>${permissionPresets.map(preset => `<option value="${esc(preset.id)}">${preset.id === ":workspace" ? "Workspace write" : preset.label}</option>`).join("")}</select></label>
+    <label>Approval policy<select id="permission-approval"><option value="">${threadId ? "Keep current policy" : "Server default"}</option>${approvalOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label></div>
+    <p class="permissions-note">Never ask does not remove sandbox restrictions. Full Access removes them and allows network access.</p></fieldset>
+    <div class="dialog-error" id="permission-error" role="status"></div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button type="submit" class="approval-primary" ${readOnly || !state.connected ? "disabled" : ""}>Apply</button></div></form>`, async form => {
+    const errorBox = form.querySelector("#permission-error");
+    const permissions = form.querySelector("#permission-profile").value;
+    const approvalPolicy = form.querySelector("#permission-approval").value;
+    const button = form.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    errorBox.textContent = "";
+    button.disabled = true;
+    form.querySelector("fieldset").disabled = true;
+    button.textContent = "Applying…";
+    try {
+      if (threadId) {
+        const params = {
+          ...(permissions && (usePreset || permissions !== currentPermissions) ? { permissions } : {}),
+          ...(approvalPolicy && approvalPolicy !== currentApproval ? { approvalPolicy } : {}),
+        };
+        if (Object.keys(params).length) await updateSessionPermissions(threadId, params);
+      } else {
+        for (const [key, value] of [["codex.web.permissions", permissions], ["codex.web.approvalPolicy", approvalPolicy]]) {
+          if (value) localStorage.setItem(key, value);
+          else localStorage.removeItem(key);
+        }
+        state.newSessionPermissions = permissions;
+        state.approvalPolicy = approvalPolicy;
+        renderHeader();
+      }
+      if (form.isConnected) form.closest("dialog").close();
+    } catch (error) {
+      if (form.isConnected) errorBox.textContent = error.message;
+    } finally {
+      if (form.isConnected) {
+        button.disabled = false;
+        form.querySelector("fieldset").disabled = false;
+        button.textContent = "Apply";
+      }
+    }
+  });
+  const form = $("#permissions-form");
+  const profile = form.querySelector("#permission-profile");
+  const approval = form.querySelector("#permission-approval");
+  profile.value = currentPermissions;
+  approval.value = typeof currentApproval === "string" ? currentApproval : "";
+  const highlight = () => form.querySelectorAll("[data-permission-preset]").forEach(button => {
+    const preset = permissionPresets.find(preset => preset.id === button.dataset.permissionPreset);
+    const selected = preset.id === profile.value && preset.approval === approval.value;
+    button.classList.toggle("current", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+  form.querySelectorAll("[data-permission-preset]").forEach(button => button.addEventListener("click", () => {
+    const preset = permissionPresets.find(preset => preset.id === button.dataset.permissionPreset);
+    profile.value = preset.id;
+    approval.value = preset.approval;
+    usePreset = true;
+    highlight();
+  }));
+  profile.addEventListener("change", () => { usePreset = false; highlight(); });
+  approval.addEventListener("change", highlight);
+  highlight();
 }
 
 function renderInspector() {
@@ -2972,6 +3141,100 @@ function openFileDiff(button) {
   }, { once: true });
 }
 
+function setCodeMathPreference(key, enabled, persist = true) {
+  if (!["mathInInlineCode", "mathInCodeBlocks"].includes(key)) return;
+  state[key] = enabled;
+  if (persist) {
+    try { localStorage.setItem(`codex.web.${key}`, String(enabled)); }
+    catch { toast("This display preference could not be saved in this browser.", "error"); }
+  }
+  CodexTranscript.setMathOptions({ inlineCode: state.mathInInlineCode, codeBlocks: state.mathInCodeBlocks });
+  renderConversation();
+  syncGlobalSettings();
+}
+
+function syncGlobalSettings() {
+  if (!$("#global-settings")) return;
+  $("#settings-theme").value = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  $("#settings-working").checked = state.expandWorking;
+  $("#settings-inline-math").checked = state.mathInInlineCode;
+  $("#settings-block-math").checked = state.mathInCodeBlocks;
+  $("#settings-math-output").checked = state.mathOutputFormat;
+  const graph = $("#graph-default-enabled");
+  $("#settings-task-graph").checked = graph.checked;
+  $("#settings-task-graph").disabled = graph.disabled;
+  const graphStatus = $("#graph-default-status").textContent || (!state.connected ? "Connect to the backend to change this setting." : "");
+  if ($("#settings-graph-status").textContent !== graphStatus) $("#settings-graph-status").textContent = graphStatus;
+  const account = !state.connected ? "Disconnected" : state.account?.email || (state.account?.type === "apiKey" ? "API key" : state.account ? "Signed in" : state.requiresOpenaiAuth === false ? "Your provider does not require OpenAI sign-in." : "Not signed in");
+  if ($("#settings-account-status").textContent !== account) $("#settings-account-status").textContent = account;
+}
+
+function openGlobalSettings(category = "appearance") {
+  const categories = [["appearance", "Appearance", "sun"], ["conversation", "Conversation", "message"], ["task-graph", "Task graph", "network"], ["account", "Account", "info"]];
+  showDialog(`<div id="global-settings">
+    <header class="settings-heading"><div><h2 id="settings-title">Settings</h2><p>Global Web UI preferences</p></div><button type="button" class="icon-button" data-close-dialog title="Close settings" aria-label="Close settings">${icon("close")}</button></header>
+    <div class="settings-layout"><nav class="settings-categories" role="tablist" aria-label="Settings categories">${categories.map(([id, name, symbol]) => `<button type="button" role="tab" id="settings-tab-${id}" data-settings-tab="${id}" aria-controls="settings-panel-${id}" aria-selected="false" tabindex="-1">${icon(symbol)}<span>${name}</span></button>`).join("")}</nav>
+    <div class="settings-panels">
+      <section role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" tabindex="0" hidden><h3>Appearance</h3><p>Display preferences apply to all sessions in this browser.</p><label class="settings-row"><span><strong>Theme</strong><small>Choose a light or dark interface.</small></span><select id="settings-theme" aria-label="Theme"><option value="light">Light</option><option value="dark">Dark</option></select></label></section>
+      <section role="tabpanel" id="settings-panel-conversation" aria-labelledby="settings-tab-conversation" tabindex="0" hidden><h3>Conversation</h3><p>Changes apply immediately to existing and new conversations, including subagent panes.</p>
+        <label class="settings-row"><span><strong>Expand Working sections</strong><small>Show intermediate text and activity. Individual tools stay folded.</small></span><input id="settings-working" type="checkbox" aria-label="Expand Working sections" /></label>
+        <h4>Math rendering</h4><p>By default, only explicit LaTeX delimiters outside code are rendered. Unmarked prose is never interpreted as math.</p>
+        <label class="settings-row"><span><strong>Request standard math formatting</strong><small>Add a short formatting preference to new Web sessions, preserving existing developer instructions. Existing sessions are unchanged. Models may not always follow it.</small></span><input id="settings-math-output" type="checkbox" aria-label="Request standard math formatting" /></label>
+        <p>For old answers, use Formula preview on a plain-text or math code block. Source is always available; Copy code always copies the original text.</p>
+        <h4>Experimental automatic recognition</h4><p>Optional, off by default. Math and code can look identical, so automatic recognition may be incomplete or produce inconsistent formatting. Prefer strict rendering and manual preview.</p>
+        <label class="settings-row"><span><strong>LaTeX in inline code</strong><small>Experimental: automatically recognize formula-only backtick spans. Existing saved choices are preserved.</small></span><input id="settings-inline-math" type="checkbox" aria-label="LaTeX in inline code" /></label>
+        <label class="settings-row"><span><strong>LaTeX in code blocks</strong><small>Experimental: automatically recognize formula-only plain-text and math blocks. Programming-language blocks stay literal.</small></span><input id="settings-block-math" type="checkbox" aria-label="LaTeX in code blocks" /></label>
+      </section>
+      <section role="tabpanel" id="settings-panel-task-graph" aria-labelledby="settings-tab-task-graph" tabindex="0" hidden><h3>Task graph</h3><p>This setting is shared with clients using the same backend, not just this browser.</p><label class="settings-row"><span><strong>Enable for new sessions</strong><small>Save to backend configuration. Existing sessions keep their original prompts.</small></span><input id="settings-task-graph" type="checkbox" aria-label="Enable task graph for new sessions" /></label><p id="settings-graph-status" class="settings-error" role="status"></p></section>
+      <section role="tabpanel" id="settings-panel-account" aria-labelledby="settings-tab-account" tabindex="0" hidden><h3>Account</h3><p>Authentication is shared with CLI and Web clients using the same backend.</p><div class="settings-row"><span><strong>Current account</strong><small id="settings-account-status"></small></span><button type="button" class="quiet-button" id="settings-manage-account">Manage account</button></div></section>
+    </div></div><footer class="settings-footer">Preferences are saved in this browser. Rendering updates immediately; output instructions apply only to new sessions.</footer>
+  </div>`);
+  const root = $("#global-settings");
+  const dialog = root.closest("dialog");
+  dialog.classList.add("settings-dialog");
+  dialog.setAttribute("aria-labelledby", "settings-title");
+  const selectCategory = (id, focus = true) => {
+    for (const [key] of categories) {
+      const tab = root.querySelector(`[data-settings-tab="${key}"]`);
+      tab.setAttribute("aria-selected", String(key === id));
+      tab.tabIndex = key === id ? 0 : -1;
+      root.querySelector(`#settings-panel-${key}`).hidden = key !== id;
+      if (key === id && focus) tab.focus();
+    }
+  };
+  root.addEventListener("click", event => {
+    const tab = event.target.closest("[data-settings-tab]");
+    if (tab) selectCategory(tab.dataset.settingsTab);
+    if (event.target.closest("#settings-manage-account")) openAccountDialog();
+  });
+  root.querySelector('[role="tablist"]').addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const index = categories.findIndex(([id]) => id === event.target.closest("[data-settings-tab]")?.dataset.settingsTab);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? categories.length - 1 : (index + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1) + categories.length) % categories.length;
+    selectCategory(categories[next][0]);
+  });
+  root.addEventListener("change", event => {
+    if (event.target.id === "settings-theme") setTheme(event.target.value);
+    if (event.target.id === "settings-working") toggleWorkView();
+    if (event.target.id === "settings-inline-math") setCodeMathPreference("mathInInlineCode", event.target.checked);
+    if (event.target.id === "settings-block-math") setCodeMathPreference("mathInCodeBlocks", event.target.checked);
+    if (event.target.id === "settings-math-output") {
+      state.mathOutputFormat = event.target.checked;
+      try { localStorage.setItem("codex.web.mathOutputFormat", String(state.mathOutputFormat)); }
+      catch { toast("This formatting preference could not be saved in this browser.", "error"); }
+    }
+    if (event.target.id === "settings-task-graph") {
+      const toggle = $("#graph-default-enabled");
+      if (!toggle.disabled) { toggle.checked = event.target.checked; toggle.dispatchEvent(new Event("change")); }
+    }
+  });
+  dialog.addEventListener("close", () => { if (!$(".modal-dialog")) $("#settings-button")?.focus({ preventScroll: true }); }, { once: true });
+  syncGlobalSettings();
+  selectCategory(categories.some(([id]) => id === category) ? category : "appearance");
+  if (state.connected) graphView.loadDefault();
+}
+
 function showDialog(content, onSubmit) {
   closeDialog();
   const dialog = document.createElement("dialog");
@@ -2982,8 +3245,6 @@ function showDialog(content, onSubmit) {
     if (event.target === dialog) closeDialog();
     const close = event.target.closest("[data-close-dialog]");
     if (close) closeDialog();
-    const policy = event.target.closest("[data-policy]");
-    if (policy) setApprovalPolicy(policy.dataset.policy);
     const action = event.target.closest("[data-action]");
     if (action) runThreadAction(action.dataset.action);
   });
@@ -3018,6 +3279,7 @@ const slashCommands = [
   ["/status", "Session configuration and token usage", true],
   ["/messages", "User message directory", true],
   ["/agents", "Subagents and their conversations", true],
+  ["/graph", "Task graph and saved results", true],
   ["/pwd", "Show working directory", true],
   ["/diff", "Show workspace changes", true],
   ["/copy", "Copy latest response", true],
@@ -3029,7 +3291,7 @@ const slashCommands = [
   ["/review", "Review changes", true], ["/compact", "Compact history", true],
   ["/rename", "Rename session", true, "[name]"], ["/stop", "Stop turn", true],
   ["/archive", "Archive or restore", true], ["/delete", "Delete session", true],
-  ["/settings", "Approval policy"], ["/help", "Commands"],
+  ["/permissions", "Sandbox and approvals"], ["/settings", "Global settings"], ["/help", "Commands"],
 ];
 let slashIndex = 0, slashMatches = [], commandBusy = false;
 
@@ -3067,6 +3329,7 @@ async function runSlashCommand(raw) {
     case "/status": showSessionStatus(); break;
     case "/messages": openUserMessageIndex(); break;
     case "/agents": agentsView.open(); break;
+    case "/graph": graphView.open(); break;
     case "/pwd": toast(state.activeThread.cwd || state.activeThread.thread.cwd || "Working directory unavailable"); break;
     case "/diff": {
       const inspector = $("#inspector");
@@ -3092,7 +3355,8 @@ async function runSlashCommand(raw) {
       select.dispatchEvent(new Event("change"));
       break;
     }
-    case "/settings": openApprovalPolicyMenu(); break;
+    case "/permissions": openApprovalPolicyMenu(); break;
+    case "/settings": openGlobalSettings(); break;
     case "/review": await runThreadAction("review"); break;
     case "/compact": await runThreadAction("compact"); break;
     case "/fork": historyAction("fork", null, argument); break;
@@ -3133,6 +3397,17 @@ function policyLabel(policy) {
   return ({ "": "Server default", untrusted: "Untrusted", "on-request": "On request", never: "Never ask" })[policy] || "Server default";
 }
 
+function permissionLabel(session) {
+  const id = session?.activePermissionProfile?.id;
+  const preset = session
+    ? permissionPresets.find(preset => id ? preset.id === id : preset.sandbox === session.sandbox?.type)
+    : permissionPresets.find(preset => preset.id === state.newSessionPermissions);
+  const approval = session ? session.approvalPolicy : state.approvalPolicy;
+  if (preset) return `${preset.label}${approval === preset.approval ? "" : ` · ${policyLabel(approval)}`}`;
+  if (id) return "Custom permissions";
+  return policyLabel(approval);
+}
+
 function toolTitle(command = "") {
   const text = String(command).trim().replace(/\s+/g, " ");
   return text.length > 68 ? `${text.slice(0, 65)}…` : text || "Command";
@@ -3154,6 +3429,37 @@ function relativeTime(seconds) {
 }
 
 document.addEventListener("click", async (event) => {
+  const copyCode = event.target.closest("[data-copy-code]");
+  if (copyCode instanceof HTMLButtonElement) {
+    const pre = copyCode.closest(".chat-code-block")?.querySelector("pre");
+    if (!pre) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser");
+      await navigator.clipboard.writeText((pre.querySelector("code") || pre).textContent);
+      copyCode.title = "Copied";
+      copyCode.setAttribute("aria-label", "Copied");
+      clearTimeout(copyCode.copyResetTimer);
+      copyCode.copyResetTimer = setTimeout(() => {
+        if (!copyCode.isConnected) return;
+        copyCode.title = copyCode.dataset.copyLabel;
+        copyCode.setAttribute("aria-label", copyCode.dataset.copyLabel);
+      }, 1600);
+    } catch (error) { toast(error.message || "Could not copy code", "error"); }
+    return;
+  }
+  const copyMessage = event.target.closest("[data-copy-message]");
+  if (copyMessage) {
+    const id = copyMessage.closest("[data-entry]")?.dataset.entry;
+    const entry = state.items.find(row => (row.item.clientId || row.item.id) === id);
+    if (entry?.item.type === "userMessage") {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser");
+        await navigator.clipboard.writeText(recordText(entry));
+      }
+      catch (error) { toast(error.message || "Could not copy message", "error"); }
+    }
+    return;
+  }
   const closeQuestion = event.target.closest("[data-close-question-thread-id]");
   if (closeQuestion) { closeQuestionTab(closeQuestion.dataset.closeQuestionThreadId); return; }
   const questionTab = event.target.closest("[data-question-thread-id]");
@@ -3262,6 +3568,7 @@ $("#composer-input").addEventListener("keydown", (event) => {
 
 $("#new-thread").addEventListener("click", () => openNewThreadDialog());
 $("#theme-toggle").addEventListener("click", toggleTheme);
+$("#settings-button").addEventListener("click", () => openGlobalSettings());
 $("#work-view-toggle").addEventListener("click", toggleWorkView);
 $("#message-index-toggle").addEventListener("click", openUserMessageIndex);
 document.addEventListener("click", (event) => {
@@ -3289,9 +3596,30 @@ $("#refresh-threads").addEventListener("click", async () => { await loadBranchLi
 window.addEventListener("focus", () => { if (state.rpc) loadBranchLinks(); });
 $("#hidden-projects").addEventListener("click", openHiddenProjects);
 window.addEventListener("storage", (event) => {
+  if (event.key === "codex.web.mathOutputFormat") {
+    state.mathOutputFormat = event.newValue !== "false";
+    syncGlobalSettings();
+    return;
+  }
+  if (event.key === null) {
+    state.mathOutputFormat = true;
+    setCodeMathPreference("mathInInlineCode", false, false);
+    setCodeMathPreference("mathInCodeBlocks", false, false);
+    document.documentElement.dataset.theme = "light";
+    syncThemeControl();
+    setWorkView(false);
+  }
+  if (event.key === "codex.web.mathInInlineCode" || event.key === "codex.web.mathInCodeBlocks") {
+    setCodeMathPreference(event.key.slice("codex.web.".length), event.newValue === "true", false);
+    return;
+  }
   if (event.key === "codex.web.theme") {
     document.documentElement.dataset.theme = event.newValue === "dark" ? "dark" : "light";
     syncThemeControl();
+    return;
+  }
+  if (event.key === "codex.web.expandWorking") {
+    setWorkView(event.newValue === "true");
     return;
   }
   if (event.key !== "codex.web.hiddenProjects" && event.key !== null) return;

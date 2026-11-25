@@ -224,6 +224,7 @@ async fn request_dynamic_tool(
         .emit_turn_item_started(
             turn_context,
             &TurnItem::DynamicToolCall(DynamicToolCallItem {
+                executed_internally: false,
                 id: call_id.clone(),
                 namespace: namespace.clone(),
                 tool: tool.clone(),
@@ -244,6 +245,7 @@ async fn request_dynamic_tool(
 
     let item = match &response {
         Some(response) => DynamicToolCallItem {
+            executed_internally: false,
             id: call_id,
             namespace,
             tool,
@@ -259,6 +261,7 @@ async fn request_dynamic_tool(
             duration: Some(started_at.elapsed()),
         },
         None => DynamicToolCallItem {
+            executed_internally: false,
             id: call_id,
             namespace,
             tool,

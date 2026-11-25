@@ -52,6 +52,16 @@ impl SessionTask for RegularTask {
         input: Vec<TurnInput>,
         cancellation_token: CancellationToken,
     ) -> SessionTaskResult {
+        if let Some(error) = sess
+            .services
+            .thread_extension_data
+            .get::<codex_task_graph::GraphUnavailable>()
+        {
+            return Err(codex_protocol::error::CodexErr::Fatal(format!(
+                "Task Graph is unavailable; this turn was not executed: {}",
+                error.0
+            )));
+        }
         if ctx
             .config
             .features

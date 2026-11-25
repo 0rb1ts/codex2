@@ -3087,6 +3087,27 @@ impl App {
                 }
             }
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
+            AppEvent::OpenTaskGraph => self.open_task_graph(app_server, None),
+            AppEvent::InspectTaskGraphNode { thread_id, node_id } => {
+                if self.current_displayed_thread_id() == Some(thread_id) {
+                    self.open_task_graph(app_server, Some(node_id));
+                }
+            }
+            AppEvent::ShowTaskGraphNode { thread_id, node } => {
+                if self.current_displayed_thread_id() == Some(thread_id) && self.overlay.is_none() {
+                    self.show_task_graph_node(tui, node)?;
+                }
+            }
+            AppEvent::TaskGraphLoaded { backend_id, thread_id, request_id, node_id, result } => {
+                if self.pending_task_graph_request == Some(request_id) {
+                    self.pending_task_graph_request = None;
+                    if app_server.backend_id() == backend_id
+                        && self.current_displayed_thread_id() == Some(thread_id)
+                    {
+                        self.finish_task_graph_request(tui, thread_id, node_id, result)?;
+                    }
+                }
+            }
             AppEvent::ShowMoreAgentsOverview => self.show_more_agents_overview(app_server),
             AppEvent::RefreshViewedThread { backend_id, thread_id, revision } => {
                 if app_server.backend_id() == backend_id {

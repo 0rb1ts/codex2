@@ -246,6 +246,7 @@ pub enum Feature {
     SystemProxyFallback,
     /// Enable collab tools.
     Collab,
+    TaskGraph,
     /// Enable task-path-based multi-agent routing.
     MultiAgentV2,
     /// Keep spawn model choices in append-only context instead of tool descriptions.
@@ -1643,6 +1644,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::MultiAgentV2,
         key: "multi_agent_v2",
         stage: Stage::Stable,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::TaskGraph,
+        key: "task_graph",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {

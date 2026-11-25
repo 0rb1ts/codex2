@@ -332,6 +332,22 @@ pub(crate) enum AppEvent {
     CloseMisalignmentReview,
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
+    OpenTaskGraph,
+    InspectTaskGraphNode {
+        thread_id: ThreadId,
+        node_id: String,
+    },
+    ShowTaskGraphNode {
+        thread_id: ThreadId,
+        node: serde_json::Value,
+    },
+    TaskGraphLoaded {
+        backend_id: crate::backend_id::BackendId,
+        thread_id: ThreadId,
+        request_id: Uuid,
+        node_id: Option<String>,
+        result: Result<serde_json::Value, String>,
+    },
     ShowMoreAgentsOverview,
     RefreshViewedThread {
         backend_id: crate::backend_id::BackendId,

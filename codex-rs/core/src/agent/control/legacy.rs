@@ -28,6 +28,17 @@ impl LocalAgentControl {
                     .await
             };
             thread.wait_until_terminated().await;
+            if result.is_ok()
+                && let Some(runtime) = thread
+                    .thread_extension_data()
+                    .get::<codex_task_graph::GraphRuntime>()
+            {
+                runtime.stopped().await.map_err(|error| {
+                    CodexErr::Fatal(format!(
+                        "agent stopped but task graph state could not be updated: {error}"
+                    ))
+                })?;
+            }
             result
         } else {
             state

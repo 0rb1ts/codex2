@@ -77,6 +77,24 @@ filesystem when the checkout and build output are under `/mnt/d`; rebuilding
 does not write into the executable used by the existing Web process. It does
 not add anything to PATH or modify the global Codex installation.
 
+## Sandbox and approvals
+
+Use the shield button above the composer, `/permissions`, or `/settings` to
+choose Read Only, Default (workspace write), or Full Access, then click Apply.
+The Sandbox and Approval policy selectors can also be adjusted independently.
+Never ask alone keeps sandbox restrictions; the Full Access preset selects
+unrestricted execution together with Never ask.
+
+With a session selected, changes apply to subsequent tool executions in that
+session. The UI waits for the app-server's settings notification before showing
+them as applied. Server policy rejections remain visible in the dialog. Existing
+custom profiles are preserved when only the approval policy is changed.
+
+With no session selected, choices are saved as browser defaults for new sessions;
+select Server default in both selectors to clear them. These preferences do not
+rewrite the server configuration or change other sessions. Parent-managed agents
+and saved history views cannot change permissions here.
+
 ## Sign in
 
 Click the account row at the bottom of the sidebar to sign in with ChatGPT,
@@ -273,6 +291,61 @@ menus, worktrees, queue management, memory, voice and realtime,
 diagnostics, feedback, user verification, and terminal-specific behaviors such
 as Vim input and clipboard integration. Those surfaces are still unimplemented.
 
+## Global Settings
+
+Open **Settings** in the global sidebar or run `/settings` (no selected session
+required). The dialog groups preferences into Appearance, Conversation, Task
+graph and Account. `/permissions` still opens session sandbox/approval controls.
+Theme and Working-view shortcuts remain available and stay synchronized.
+
+Display preferences are saved in this browser and synchronized across tabs and
+embedded subagent/question panes. They apply immediately to loaded history and
+new content without changing messages or model context. The separately labeled
+output-format preference affects instructions for new Web sessions only.
+Task graph enablement
+instead writes backend configuration for new sessions; account management opens
+the existing shared backend sign-in interface.
+
+## Formulas
+
+Assistant Markdown (including reasoning, plans and readable agent prompts) supports
+inline `$...$` / `\(...\)` and display `$$...$$` / `\[...\]` LaTeX. KaTeX, styles and WOFF2 fonts
+are bundled locally; rendering does not use a CDN or alter model context.
+Wide display formulas scroll horizontally. Invalid or unfinished formulas retain
+their source text.
+
+By default only expressions with explicit math delimiters outside code are
+rendered. Inline code and all code blocks stay literal, including math/latex/tex
+fences. Plain-text and math code blocks have an on-demand **Formula preview** /
+**Source** toggle. Preview is best-effort, retains the original code, and updates
+as content streams. Unrecognized or invalid formulas display a notice and keep
+the source visible. **Copy code** always copies the original code, even while
+previewing. Programming-language blocks and raw tool output have no preview.
+Per-block preview choices are local to the currently loaded transcript.
+
+Settings → Conversation includes **Request standard math formatting**, enabled
+by default for newly created Web sessions. Before starting a session the Web UI
+reads effective config for its working directory and appends a short preference
+for `$...$` / `$$...$$` to existing developer instructions. It does not overwrite
+those instructions, edit the global config, modify user messages, or reinject
+instructions on every turn/resume. Failed config reads abort session creation
+rather than risk dropping existing instructions. Existing/forked sessions are
+not rewritten, and compliance is not guaranteed. Disable the preference to use
+the backend's original instructions unchanged.
+
+Under **Experimental automatic recognition**, independently enable **LaTeX in
+inline code** and **LaTeX in code blocks** to recognize formula-only code, such as `y_t`,
+`y_<t`, sampling expressions and pure summation/probability formulas.
+Named operands in equations (such as `p = student = π_θ`) render as upright
+identifiers. Multi-line equation blocks retain separate, aligned rows. Automatic
+recognition is off by default; previous explicit choices are preserved. It cannot
+reliably distinguish all math from code, so prefer strict rendering/manual
+preview. Automatically previewed blocks retain their source and copy button too.
+Delimited code expressions and math/latex/tex blocks can also contain standard LaTeX.
+Invalid expressions fall back to literal code. Programming-language blocks,
+filenames, mixed explanations and unmarked prose are never reinterpreted.
+User messages remain literal to preserve their original text and copy behavior.
+
 ## Frontend Development
 
 `static/app.js` owns protocol and session state; `static/transcript.js` owns
@@ -280,7 +353,7 @@ message rendering and reading position; `static/diff-view.js` owns file-diff
 presentation using the bundled jsdiff parser. `static/agents.js` owns subagent
 discovery, metadata, hierarchy and viewer tabs. The Rust host embeds these files, so
 rebuild and restart the web host after editing them. No global Codex install is
-changed. The generated `static/vendor.js` is included so normal Rust builds do
+changed. Generated `static/vendor.js` and `static/math.css` are included so Rust builds do
 not require Node or network access.
 
 To update the bundled Markdown libraries or run browser regression tests:

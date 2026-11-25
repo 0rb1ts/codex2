@@ -5,6 +5,60 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 #[test]
+fn task_graph_v1_spawn_requires_a_versioned_main_node() {
+    let ToolSpec::Namespace(namespace) = create_spawn_agent_tool_v1(SpawnAgentToolOptions {
+        task_graph_enabled: true,
+        ..Default::default()
+    }) else {
+        panic!("expected v1 namespace");
+    };
+    let ResponsesApiNamespaceTool::Function(tool) = namespace.tools.into_iter().next().unwrap()
+    else {
+        panic!("expected spawn function");
+    };
+    let parameters = tool.parameters;
+    assert!(
+        parameters
+            .required
+            .as_ref()
+            .unwrap()
+            .contains(&"task_graph_node".to_string())
+    );
+    let node = parameters
+        .properties
+        .as_ref()
+        .unwrap()
+        .get("task_graph_node")
+        .unwrap();
+    assert_eq!(
+        node.required.as_deref(),
+        Some(["id".to_string(), "expected_version".to_string()].as_slice())
+    );
+}
+
+#[test]
+fn task_graph_never_changes_the_reserved_v2_spawn_schema() {
+    for expose_spawn_agent_model_overrides in [false, true] {
+        let options = SpawnAgentToolOptions {
+            expose_spawn_agent_model_overrides,
+            ..Default::default()
+        };
+        let disabled = create_spawn_agent_tool_v2(options.clone(), None);
+        let enabled = create_spawn_agent_tool_v2(
+            SpawnAgentToolOptions {
+                task_graph_enabled: true,
+                ..options
+            },
+            None,
+        );
+        assert_eq!(
+            serde_json::to_value(enabled).unwrap(),
+            serde_json::to_value(disabled).unwrap()
+        );
+    }
+}
+
+#[test]
 fn spawn_agent_tool_v2_requires_task_name() {
     let tool = create_spawn_agent_tool_v2(
         SpawnAgentToolOptions {

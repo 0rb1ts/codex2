@@ -44,6 +44,37 @@ use super::tool_log_payload;
 
 struct ExtensionEchoContributor;
 
+#[test]
+fn collaboration_messages_preserve_native_transport_metadata() {
+    for name in ["spawn_agent", "send_message", "followup_task"] {
+        for fields in [
+            None,
+            Some(vec![]),
+            Some(vec!["other".to_string()]),
+            Some(vec!["message".to_string()]),
+        ] {
+            let plaintext = fields.as_ref().is_some_and(Vec::is_empty);
+            let call = ToolCall {
+                tool_name: ToolName::namespaced("collaboration", name),
+                call_id: "transport-test".to_string(),
+                payload: ToolPayload::Function {
+                    arguments: "{}".to_string(),
+                },
+                encrypted_function_args: fields,
+                native_call: None,
+            };
+            assert_eq!(
+                call.direct_source(),
+                if plaintext {
+                    ToolCallSource::DirectPlaintextMessage
+                } else {
+                    ToolCallSource::Direct
+                }
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn build_tool_call_retains_native_evidence_only_for_reviewed_mav2_tools() {
     for review_enabled in [false, true] {

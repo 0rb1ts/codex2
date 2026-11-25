@@ -276,6 +276,7 @@ pub(super) fn completed_item(
         )),
         EventMsg::SubAgentActivity(event) => Some((
             TurnItem::SubAgentActivity(SubAgentActivityItem {
+                prompt: event.prompt.clone(),
                 model: event.model.clone(),
                 reasoning_effort: event.reasoning_effort.clone(),
                 id: event.event_id.clone(),
@@ -308,6 +309,7 @@ pub(super) fn completed_item(
         )),
         EventMsg::DynamicToolCallResponse(event) => Some((
             TurnItem::DynamicToolCall(DynamicToolCallItem {
+                executed_internally: false,
                 id: event.call_id.clone(),
                 namespace: event.namespace.clone(),
                 tool: event.tool.clone(),

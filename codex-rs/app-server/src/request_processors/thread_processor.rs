@@ -2259,6 +2259,63 @@ impl ThreadRequestProcessor {
         } = params;
         let (thread_id, thread) = self.load_thread(&thread_id).await?;
         ensure_direct_input_allowed(thread.as_ref()).await?;
+        let graph_handle = thread
+            .thread_extension_data()
+            .get::<codex_task_graph_extension::GraphHandle>();
+        let graph_rewind_turns = if graph_handle.is_some() {
+            let mut turns = std::collections::BTreeSet::new();
+            let mut cursor = None;
+            let mut result = Ok(());
+            loop {
+                let page = match self
+                    .thread_store
+                    .list_turns(codex_thread_store::ListTurnsParams {
+                        thread_id,
+                        include_archived: false,
+                        cursor: cursor.clone(),
+                        page_size: THREAD_TURNS_MAX_LIMIT,
+                        sort_direction: codex_thread_store::SortDirection::Desc,
+                        items_view: codex_thread_store::StoredTurnItemsView::NotLoaded,
+                    })
+                    .await
+                {
+                    Ok(page) => page,
+                    Err(error) => {
+                        result = Err(error.to_string());
+                        break;
+                    }
+                };
+                let mut found = false;
+                for turn in page.turns {
+                    found = turn.turn_id == before_turn_id;
+                    turns.insert(turn.turn_id);
+                    if found {
+                        break;
+                    }
+                }
+                if found {
+                    break;
+                }
+                let Some(next) = page.next_cursor else {
+                    result = Err("persisted rewind boundary was not found".into());
+                    break;
+                };
+                if cursor.as_ref() == Some(&next) {
+                    result = Err("thread rewind turn cursor did not advance".into());
+                    break;
+                }
+                cursor = Some(next);
+            }
+            match result {
+                Ok(()) => Some(turns),
+                Err(error) => {
+                    tracing::warn!(%error, "could not prepare task graph conversation rewind");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let config_snapshot = thread.config_snapshot().await;
         if config_snapshot.ephemeral {
             return Err(invalid_request(
@@ -2408,11 +2465,19 @@ impl ThreadRequestProcessor {
             .thread_store
             .revert_thread(codex_thread_store::RevertThreadParams {
                 thread_id,
-                before_turn_id,
+                before_turn_id: before_turn_id.clone(),
                 multi_agent_version: thread.multi_agent_version(),
             })
             .await
             .map_err(|err| thread_store_mutation_error("revert", err));
+        if revert_result.is_ok()
+            && let (Some(handle), Some(turns)) = (&graph_handle, graph_rewind_turns)
+            && let Err(error) = handle
+                .record_conversation_rewind(before_turn_id.clone(), turns)
+                .await
+        {
+            tracing::warn!(%error, "conversation reverted but task graph reconciliation was not recorded");
+        }
         // Receipt lookup or update errors cannot prevent reload or misreport a committed revert.
         // A concurrent mark wins over this cleanup, even while the thread was being truncated.
         if revert_result.is_ok()

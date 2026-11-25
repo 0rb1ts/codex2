@@ -23,11 +23,14 @@
       this.roots = new Map();
       this.known = new Map();
       this.pendingReads = new Map();
+      this.taskReads = new Map();
+      this.spawnTurns = new Map();
       this.readQueue = [];
       this.activeReads = 0;
       this.frameThreadId = null;
       this.token = null;
       this.refreshVersion = 0;
+      this.revision = 0;
       this.connected = false;
       this.opened = false;
       this.renderFrame = null;
@@ -165,10 +168,18 @@
       }
     }
 
-    observeItem(item, senderId, historical = false) {
+    observeItem(item, senderId, historical = false, turnId = null) {
+      if (!historical && ["subAgentActivity", "collabAgentToolCall"].includes(item?.type)) {
+        clearTimeout(this.discoveryTimer);
+        const rootId = this.rootId;
+        this.discoveryTimer = setTimeout(() => {
+          if (rootId && rootId === this.rootId && this.connected && !this.current()?.loading) this.refresh();
+        }, 250);
+      }
       if (item?.type === "subAgentActivity" && item.agentThreadId) {
+        if (item.kind === "started" && turnId) this.spawnTurns.set(item.agentThreadId, turnId);
         const previous = this.known.get(item.agentThreadId);
-        this.observeThread({ id: item.agentThreadId, parentThreadId: parentId(previous) || senderId, agentNickname: previous?.agentNickname || item.agentPath, model: item.model || previous?.model, reasoningEffort: item.reasoningEffort || previous?.reasoningEffort, ...(!historical ? { agentState: ({ started: "running", interrupted: "interrupted", completed: "completed" })[item.kind] || previous?.agentState } : {}) });
+        this.observeThread({ id: item.agentThreadId, parentThreadId: parentId(previous) || senderId, agentNickname: previous?.agentNickname || item.agentPath, agentPath: item.agentPath, model: item.model || previous?.model, reasoningEffort: item.reasoningEffort || previous?.reasoningEffort, ...(item.kind === "started" && item.prompt ? { taskPrompt: item.prompt } : {}), ...(!historical ? { agentState: ({ started: "running", interrupted: "interrupted", completed: "completed" })[item.kind] || previous?.agentState } : {}) });
         if (!previous) this.readAgent(item.agentThreadId);
       }
       if (item?.type !== "collabAgentToolCall") return;
@@ -180,6 +191,8 @@
           if (item.tool === "spawnAgent" && !parentId(previous)) update.parentThreadId = item.senderThreadId || senderId;
           if (agent && (!historical || !previous?.agentState)) update.agentState = agent.status;
           if (item.model && !previous?.model) update.model = item.model;
+          if (item.reasoningEffort && !previous?.reasoningEffort) update.reasoningEffort = item.reasoningEffort;
+          if (item.tool === "spawnAgent" && item.prompt) update.taskPrompt = item.prompt;
           this.observeThread(update);
         }
         if (!previous) this.readAgent(threadId);
@@ -189,6 +202,8 @@
     observe(method, params) {
       if (method === "thread/started") this.observeThread(params.thread);
       if (params.item) this.observeItem(params.item, params.threadId);
+      if (params.item?.type === "subAgentActivity" && params.item.kind === "started") this.spawnTurns.set(params.item.agentThreadId, params.turnId);
+      for (const item of params.turn?.items || []) this.observeItem(item, params.threadId);
       const thread = this.known.get(params.threadId);
       if (thread && isAgent(thread) && ["thread/status/changed", "thread/name/updated", "turn/started", "turn/completed", "thread/closed", "thread/deleted"].includes(method)) {
         if (method === "thread/status/changed") { thread.status = params.status; delete thread.agentState; }
@@ -216,12 +231,12 @@
           const seen = new Set();
           do {
             let response;
-            const params = { limit: 100, sourceKinds: ["subAgentThreadSpawn"], archived, ...(cursor ? { cursor } : {}) };
+            const params = { limit: 100, modelProviders: [], archived, ...(fallback ? { sourceKinds: ["subAgentThreadSpawn"] } : {}), ...(cursor ? { cursor } : {}) };
             try { response = await this.options.api("thread/list", { ...params, ...(!fallback ? { ancestorThreadId: rootId } : {}) }); }
             catch (error) {
               if (fallback || !/ancestor|unknown field|unsupported|invalid.*param/i.test(error.message)) throw error;
               fallback = true;
-              response = await this.options.api("thread/list", params);
+              response = await this.options.api("thread/list", { ...params, sourceKinds: ["subAgentThreadSpawn"] });
             }
             if (version !== this.refreshVersion || rootId !== this.rootId) return;
             for (const thread of response.data || []) if (isAgent(thread)) this.observeThread(thread);
@@ -230,6 +245,8 @@
             if (cursor) seen.add(cursor);
           } while (cursor);
         }
+        const missingParents = new Set([...this.known.values()].filter(isAgent).map(parentId).filter(id => id && id !== rootId && !this.known.has(id)));
+        await Promise.all([...missingParents].map(id => this.readAgent(id)));
         if (version !== this.refreshVersion) return;
         const descendants = new Set(this.descendants().map(({ thread }) => thread.id));
         current.tabs = current.tabs.filter(id => descendants.has(id) && this.known.get(id)?.agentState !== "deleted");
@@ -298,9 +315,42 @@
       if (!this.opened) this.open();
       if (!this.current().tabs.includes(threadId)) this.current().tabs.push(threadId);
       this.current().selected = threadId;
+      this.loadTask(threadId);
       if (this.frameThreadId !== threadId) this.mount(threadId);
       this.persist();
       this.render();
+    }
+
+    async loadTask(threadId) {
+      const known = this.known.get(threadId);
+      if (!known || known.taskPrompt || known.taskUnavailable || this.taskReads.has(threadId)) return;
+      const rootId = this.rootId;
+      const request = (async () => {
+        try {
+          const parent = parentId(known);
+          if (parent) {
+            const spawnTurn = this.spawnTurns.get(threadId);
+            let cursor;
+            const seen = new Set();
+            let pages = 0;
+            do {
+              const page = await this.options.api("thread/items/list", { threadId: parent, ...(spawnTurn ? { turnId: spawnTurn } : {}), sortDirection: "desc", limit: 100, ...(cursor ? { cursor } : {}) });
+              if (rootId !== this.rootId) return;
+              for (const record of page.data || []) this.observeItem(record.item, parent, true);
+              if (this.known.get(threadId)?.taskPrompt) break;
+              cursor = page.nextCursor;
+              if (cursor && seen.has(cursor)) break;
+              if (cursor) seen.add(cursor);
+              pages += 1;
+            } while (cursor && pages < 5);
+          }
+          const current = this.known.get(threadId);
+          if (current && !current.taskPrompt) current.taskUnavailable = true;
+        } catch (error) {
+          if (this.known.get(threadId)) this.known.get(threadId).taskError = error.message;
+        } finally { this.taskReads.delete(threadId); this.scheduleRender(); }
+      })();
+      this.taskReads.set(threadId, request);
     }
 
     async openAgent(threadId) {
@@ -378,7 +428,11 @@
     }
 
     scheduleRender() {
-      if (!this.renderFrame) this.renderFrame = requestAnimationFrame(() => { this.renderFrame = null; this.render(); });
+      if (!this.renderFrame) this.renderFrame = requestAnimationFrame(() => { this.renderFrame = null; this.revision += 1; this.render(); this.options.onChange?.(); });
+    }
+
+    describe(threadId) {
+      return { thread: this.known.get(threadId), children: [...this.known.values()].filter(thread => parentId(thread) === threadId) };
     }
 
     render() {
@@ -400,6 +454,8 @@
         element("#agent-selection-name").textContent = nameOf(thread);
         element("#agent-selection-meta").textContent = [roleOf(thread), statusOf(thread), thread.model, thread.reasoningEffort].filter(Boolean).join(" · ");
       }
+      element("#agent-task").hidden = !thread;
+      element("#agent-task-text").textContent = thread?.taskPrompt || thread?.taskError || (this.taskReads.has(thread?.id) ? "Loading assigned task…" : "No readable task text is available locally. Native agent messages may arrive encrypted.");
       if (!this.frameThreadId) {
         element("#agent-view-status").hidden = false;
         element("#agent-view-status").textContent = rows.length ? "Choose an agent to inspect its conversation." : "Subagents appear here when Codex delegates work.";

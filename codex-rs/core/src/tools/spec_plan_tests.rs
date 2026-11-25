@@ -2890,6 +2890,42 @@ async fn multi_agent_feature_selects_one_agent_tool_family() {
 }
 
 #[tokio::test]
+async fn task_graph_preserves_model_owned_spawn_parameters() {
+    let (_session, mut turn) = make_session_and_context().await;
+    set_features(&mut turn, &[Feature::MultiAgentV2, Feature::TaskGraph]);
+    let mut model = turn.model_info().model.as_ref().clone();
+    let parameters = json!({"type":"object","properties":{
+        "task_name":{"type":"string","description":"model-owned task name"},
+        "message":{"type":"string","encrypted":true}},
+        "required":["task_name","message"],"additionalProperties":false});
+    model
+        .model_messages
+        .get_or_insert_default()
+        .tools
+        .get_or_insert_default()
+        .multi_agent
+        .get_or_insert_default()
+        .spawn_agent = Some(codex_protocol::openai_models::ToolMessage {
+        parameters: Some(parameters.to_string()),
+        ..Default::default()
+    });
+    let plan =
+        ToolPlanProbe::from_router(plan_with_model(&turn, &model, ToolPlanInputs::default()));
+    let ToolSpec::Namespace(namespace) = plan.visible_spec(MULTI_AGENT_V2_NAMESPACE) else {
+        panic!("expected collaboration namespace");
+    };
+    let spawn = namespace
+        .tools
+        .iter()
+        .find_map(|tool| match tool {
+            ResponsesApiNamespaceTool::Function(tool) if tool.name == "spawn_agent" => Some(tool),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(serde_json::to_value(&spawn.parameters).unwrap(), parameters);
+}
+
+#[tokio::test]
 async fn multi_agent_v2_message_schemas_are_encrypted() {
     let plan = probe(|turn| {
         set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);

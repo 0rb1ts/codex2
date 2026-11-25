@@ -791,6 +791,11 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadRevertResponse,
     },
+    ThreadTaskGraph => "thread/taskGraph" {
+        params: v2::ThreadTaskGraphParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadTaskGraphResponse,
+    },
     ThreadList => "thread/list" {
         params: v2::ThreadListParams,
         inspect_params: true,

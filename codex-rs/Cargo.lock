@@ -2127,6 +2127,8 @@ dependencies = [
  "codex-skills",
  "codex-skills-extension",
  "codex-state",
+ "codex-task-graph",
+ "codex-task-graph-extension",
  "codex-thread-store",
  "codex-tools",
  "codex-uds",
@@ -3012,6 +3014,7 @@ dependencies = [
  "codex-skills",
  "codex-skills-extension",
  "codex-state",
+ "codex-task-graph",
  "codex-terminal-detection",
  "codex-test-binary-support",
  "codex-thread-store",
@@ -4960,6 +4963,37 @@ dependencies = [
  "pretty_assertions",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "codex-task-graph"
+version = "0.0.0"
+dependencies = [
+ "pretty_assertions",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "codex-task-graph-extension"
+version = "0.0.0"
+dependencies = [
+ "codex-extension-api",
+ "codex-protocol",
+ "codex-task-graph",
+ "codex-tools",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -185,7 +185,9 @@ impl ToolExecutor<ToolInvocation> for CodeModeExecuteHandler {
     where
         ToolInvocation: 'a,
     {
-        Box::pin(self.handle_call(invocation))
+        Box::pin(super::activity::record_activity(invocation, |invocation| {
+            self.handle_call(invocation)
+        }))
     }
 }
 
@@ -254,6 +256,10 @@ impl CodeModeExecuteHandler {
 }
 
 impl CoreToolRuntime for CodeModeExecuteHandler {
+    fn finishes_on_cancellation(&self) -> bool {
+        true
+    }
+
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         matches!(payload, ToolPayload::Custom { .. })
     }

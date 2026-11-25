@@ -4701,6 +4701,9 @@ pub enum SubAgentActivityKind {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct SubAgentActivityEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt: Option<String>,
     /// Resolved model at sub-agent creation; absent from older records and other activities.
     pub model: Option<String>,
     /// Resolved reasoning effort at sub-agent creation, when known.
@@ -5991,11 +5994,12 @@ mod tests {
 
     #[test]
     fn dynamic_tool_call_item_lifecycle_emits_legacy_dynamic_tool_events() {
-        let started = ItemStartedEvent {
+        let mut started = ItemStartedEvent {
             thread_id: ThreadId::new(),
             turn_id: "turn-1".into(),
             started_at_ms: 10,
             item: TurnItem::DynamicToolCall(DynamicToolCallItem {
+                executed_internally: false,
                 id: "dynamic-1".into(),
                 namespace: Some("apps".into()),
                 tool: "lookup".into(),
@@ -6007,13 +6011,14 @@ mod tests {
                 duration: None,
             }),
         };
-        let completed = ItemCompletedEvent {
+        let mut completed = ItemCompletedEvent {
             content_token_count: None,
             thread_id: ThreadId::new(),
             turn_id: "turn-1".into(),
             started_at_ms: Some(10),
             completed_at_ms: 20,
             item: TurnItem::DynamicToolCall(DynamicToolCallItem {
+                executed_internally: false,
                 id: "dynamic-1".into(),
                 namespace: Some("apps".into()),
                 tool: "lookup".into(),
@@ -6049,6 +6054,18 @@ mod tests {
                 ..
             })] if call_id == "dynamic-1" && turn_id == "turn-1"
         ));
+        if let TurnItem::DynamicToolCall(item) = &mut started.item {
+            let serialized = serde_json::to_value(&*item).unwrap();
+            assert!(serialized.get("executed_internally").is_none());
+            let restored: DynamicToolCallItem = serde_json::from_value(serialized).unwrap();
+            assert!(!restored.executed_internally);
+            item.executed_internally = true;
+        }
+        if let TurnItem::DynamicToolCall(item) = &mut completed.item {
+            item.executed_internally = true;
+        }
+        assert!(started.as_legacy_events(false).is_empty());
+        assert!(completed.as_legacy_events(false).is_empty());
     }
 
     #[test]

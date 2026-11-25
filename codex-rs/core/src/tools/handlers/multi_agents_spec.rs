@@ -25,6 +25,7 @@ const MAX_REASONING_EFFORT_CHARS_IN_SPAWN_AGENT_DESCRIPTION: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct SpawnAgentToolOptions {
+    pub task_graph_enabled: bool,
     pub available_models: Vec<ModelPreset>,
     pub agent_type_description: String,
     pub expose_agent_type: bool,
@@ -38,6 +39,7 @@ pub struct SpawnAgentToolOptions {
 impl Default for SpawnAgentToolOptions {
     fn default() -> Self {
         Self {
+            task_graph_enabled: false,
             available_models: Vec::new(),
             agent_type_description: String::new(),
             expose_agent_type: true,
@@ -78,6 +80,9 @@ pub fn create_spawn_agent_tool_v1(options: SpawnAgentToolOptions) -> ToolSpec {
     let return_value_description =
         "Returns the spawned agent id plus the user-facing nickname when available.";
     let mut properties = spawn_agent_common_properties_v1(&options.agent_type_description);
+    if options.task_graph_enabled {
+        add_task_graph_node_property(&mut properties);
+    }
     if !options.expose_agent_type {
         properties.remove("agent_type");
     }
@@ -99,7 +104,13 @@ pub fn create_spawn_agent_tool_v1(options: SpawnAgentToolOptions) -> ToolSpec {
             ),
             strict: false,
             defer_loading: None,
-            parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
+            parameters: JsonSchema::object(
+                properties,
+                options
+                    .task_graph_enabled
+                    .then(|| vec!["task_graph_node".into()]),
+                Some(false.into()),
+            ),
             output_schema: Some(spawn_agent_output_schema_v1().into()),
         })],
     })
@@ -199,6 +210,14 @@ pub fn create_send_input_tool_v1() -> ToolSpec {
             output_schema: Some(send_input_output_schema().into()),
         })],
     })
+}
+
+fn add_task_graph_node_property(properties: &mut BTreeMap<String, JsonSchema>) {
+    properties.insert("task_graph_node".into(),codex_tools::parse_tool_input_schema(&json!({
+        "type":"object","description":"Required while Task Graph is enabled. Delegate an existing owned main node, using its current version. The child exclusively owns its branch; the parent remains read-only.",
+        "properties":{"id":{"type":"string"},"expected_version":{"type":"integer"}},
+        "required":["id","expected_version"],"additionalProperties":false
+    })).expect("task graph spawn schema is valid"));
 }
 
 pub fn create_send_message_tool() -> ToolSpec {

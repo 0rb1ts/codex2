@@ -77,6 +77,7 @@ fn completed_item(item: TurnItem) -> EventMsg {
 
 fn dynamic_tool_call(id: &str, status: DynamicToolCallStatus) -> TurnItem {
     TurnItem::DynamicToolCall(DynamicToolCallItem {
+        executed_internally: false,
         id: id.to_string(),
         namespace: Some("another_client".to_string()),
         tool: "any_dynamic_tool".to_string(),
@@ -259,6 +260,7 @@ fn promotes_backing_agent_artifacts_once_without_a_client_request() {
         started_at_ms: 0,
     });
     let subagent = completed_item(TurnItem::SubAgentActivity(SubAgentActivityItem {
+        prompt: None,
         model: None,
         reasoning_effort: None,
         id: "subagent-1".to_string(),

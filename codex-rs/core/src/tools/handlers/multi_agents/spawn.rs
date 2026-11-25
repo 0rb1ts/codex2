@@ -63,6 +63,20 @@ async fn handle_spawn_agent(
     let turn = &step_context.turn;
     let arguments = function_arguments(payload)?;
     let args: SpawnAgentArgs = parse_arguments(&arguments)?;
+    if session
+        .services
+        .thread_extension_data
+        .get::<codex_task_graph::GraphRuntime>()
+        .is_some_and(|runtime| runtime.is_enabled())
+        && !session
+            .services
+            .agent_control
+            .supports_task_graph_assignments()
+    {
+        return Err(FunctionCallError::RespondToModel(
+            "this agent backend does not support Task Graph delegation".into(),
+        ));
+    }
     let role_name = args
         .agent_type
         .as_deref()
@@ -125,6 +139,8 @@ async fn handle_spawn_agent(
                 /*task_name*/ None,
             )?,
             options: SpawnAgentOptions {
+                task_graph_node: args.task_graph_node,
+                task_graph_operation_id: Some(call_id.clone()),
                 fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.clone()),
                 fork_mode: fork_mode.clone(),
                 parent_thread_id: Some(session.thread_id),
@@ -218,6 +234,7 @@ impl CoreToolRuntime for Handler {
 
 #[derive(Debug, Deserialize)]
 struct SpawnAgentArgs {
+    task_graph_node: Option<codex_task_graph::SpawnNode>,
     message: Option<String>,
     items: Option<Vec<UserInput>>,
     agent_type: Option<String>,
