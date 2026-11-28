@@ -1075,6 +1075,16 @@ impl Session {
         thread_extension_init.insert(codex_task_graph::GraphSessionStart {
             is_new: matches!(&initial_history, InitialHistory::New),
         });
+        if let InitialHistory::Forked(items) = &initial_history {
+            let snapshot = items.iter().rev().find_map(|item| match item {
+                RolloutItem::WorldState(state) => state
+                    .state
+                    .get("user_preferences")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                _ => None,
+            });
+            thread_extension_init.insert(codex_preferences_extension::PreferencesSeed(snapshot));
+        }
         // Publish the already resolved model before extensions make startup decisions.
         // Turn construction refreshes this attachment when the selected model changes.
         thread_extension_init.insert(Arc::unwrap_or_clone(model_info.model));
@@ -2081,7 +2091,33 @@ impl Session {
             };
 
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
+            let import_preference_evidence = matches!(&initial_history, InitialHistory::Resumed(_));
             Box::pin(sess.record_initial_history(initial_history)).await;
+            if let Some(handle) = sess
+                .services
+                .thread_extension_data
+                .get::<codex_preferences_extension::PreferencesHandle>()
+                && !handle.context.read_only
+                && !handle
+                    .store
+                    .session(&thread_id.to_string())
+                    .await
+                    .is_ok_and(|state| state.imported)
+            {
+                let items = if import_preference_evidence {
+                    let history = sess.conversation_history_snapshot().await;
+                    history.review_items().cloned().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                if sess
+                    .capture_preference_evidence(&items, "restored")
+                    .await
+                    .is_some()
+                {
+                    let _ = handle.store.mark_imported(&thread_id.to_string()).await;
+                }
+            }
             if restore_child_window {
                 sess.state.lock().await.restore_auto_compact_window(
                     /*window_number*/ 0,

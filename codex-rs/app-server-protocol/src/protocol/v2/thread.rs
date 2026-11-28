@@ -1335,6 +1335,22 @@ pub struct ThreadTaskGraphResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct PreferencesParams {
+    pub thread_id: Option<String>,
+    pub cwd: Option<String>,
+    pub request: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct PreferencesResponse {
+    pub result: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadRevertResponse {
     /// Updated loaded thread metadata. `turns` is always empty; hydrate retained history through
     /// `thread/turns/list`.

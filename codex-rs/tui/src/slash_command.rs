@@ -25,6 +25,8 @@ pub enum SlashCommand {
     #[strum(to_string = "approve")]
     AutoReview,
     Memories,
+    #[strum(serialize = "prefs", to_string = "preferences")]
+    Preferences,
     Skills,
     Import,
     Hooks,
@@ -155,6 +157,9 @@ impl SlashCommand {
             SlashCommand::Experimental => "toggle experimental features",
             SlashCommand::AutoReview => "approve one retry of a recent auto-review denial",
             SlashCommand::Memories => "configure memory use and generation",
+            SlashCommand::Preferences => {
+                "view and edit saved user preferences and session defaults"
+            }
             SlashCommand::Mcp => "list MCP tools; use /mcp verbose or /mcp login <name>",
             SlashCommand::Apps => "manage apps",
             SlashCommand::Plugins => "browse plugins",
@@ -175,6 +180,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::Review
+                | SlashCommand::Preferences
                 | SlashCommand::Model
                 | SlashCommand::Permissions
                 | SlashCommand::Title
@@ -206,6 +212,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::Copy
+                | SlashCommand::Preferences
                 | SlashCommand::Agents
                 | SlashCommand::Graph
                 | SlashCommand::Export
@@ -232,6 +239,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::New
+                | SlashCommand::Preferences
                 | SlashCommand::Clear
                 | SlashCommand::Resume
                 | SlashCommand::Agents
@@ -312,7 +320,10 @@ impl SlashCommand {
             | SlashCommand::Btw => true,
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
-            SlashCommand::Agents | SlashCommand::MultiAgents | SlashCommand::Graph => true,
+            SlashCommand::Agents
+            | SlashCommand::MultiAgents
+            | SlashCommand::Graph
+            | SlashCommand::Preferences => true,
             SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => false,
         }
     }

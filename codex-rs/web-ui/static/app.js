@@ -1687,7 +1687,7 @@ async function readVisibleThreadPage(params, queryVersion) {
   // Skip hidden-only pages, but bound each fetch so a long CLI history stays responsive.
   for (let page = 0; page < 5; page += 1) {
     seen.add(cursor);
-    const response = await api(params.searchTerm ? "thread/search" : "thread/list", { ...params, cursor });
+    const response = await api(params.searchTerm ? "thread/search" : "thread/list", { ...(!params.searchTerm ? { modelProviders: [] } : {}), ...params, cursor });
     if (queryVersion !== state.threadsQueryVersion) return null;
     const rows = params.searchTerm
       ? (response?.data || []).map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }))
@@ -1843,7 +1843,7 @@ async function restoreProject(path) {
   const queryVersion = state.threadsQueryVersion;
   try {
     // A restored directory may be absent from the currently loaded history page.
-    const params = { cwd: path, archived: state.archived, limit: 60, sortKey: "updated_at", sortDirection: "desc" };
+    const params = { modelProviders: [], cwd: path, archived: state.archived, limit: 60, sortKey: "updated_at", sortDirection: "desc" };
     const response = await api("thread/list", params);
     const registered = await readRegisteredThreads(params, response?.data || []);
     if (queryVersion !== state.threadsQueryVersion) return;
@@ -2937,6 +2937,7 @@ async function deleteProjectSessions(path, name) {
   let cursor;
   do {
     const response = await api("thread/list", {
+      modelProviders: [],
       limit: 100,
       sortKey: "updated_at",
       sortDirection: "desc",
@@ -3170,7 +3171,7 @@ function syncGlobalSettings() {
 }
 
 function openGlobalSettings(category = "appearance") {
-  const categories = [["appearance", "Appearance", "sun"], ["conversation", "Conversation", "message"], ["task-graph", "Task graph", "network"], ["account", "Account", "info"]];
+  const categories = [["appearance", "Appearance", "sun"], ["conversation", "Conversation", "message"], ["preferences", "Preferences", "settings"], ["task-graph", "Task graph", "network"], ["account", "Account", "info"]];
   showDialog(`<div id="global-settings">
     <header class="settings-heading"><div><h2 id="settings-title">Settings</h2><p>Global Web UI preferences</p></div><button type="button" class="icon-button" data-close-dialog title="Close settings" aria-label="Close settings">${icon("close")}</button></header>
     <div class="settings-layout"><nav class="settings-categories" role="tablist" aria-label="Settings categories">${categories.map(([id, name, symbol]) => `<button type="button" role="tab" id="settings-tab-${id}" data-settings-tab="${id}" aria-controls="settings-panel-${id}" aria-selected="false" tabindex="-1">${icon(symbol)}<span>${name}</span></button>`).join("")}</nav>
@@ -3186,8 +3187,9 @@ function openGlobalSettings(category = "appearance") {
         <label class="settings-row"><span><strong>LaTeX in code blocks</strong><small>Experimental: automatically recognize formula-only plain-text and math blocks. Programming-language blocks stay literal.</small></span><input id="settings-block-math" type="checkbox" aria-label="LaTeX in code blocks" /></label>
       </section>
       <section role="tabpanel" id="settings-panel-task-graph" aria-labelledby="settings-tab-task-graph" tabindex="0" hidden><h3>Task graph</h3><p>This setting is shared with clients using the same backend, not just this browser.</p><label class="settings-row"><span><strong>Enable for new sessions</strong><small>Save to backend configuration. Existing sessions keep their original prompts.</small></span><input id="settings-task-graph" type="checkbox" aria-label="Enable task graph for new sessions" /></label><p id="settings-graph-status" class="settings-error" role="status"></p></section>
+      <section role="tabpanel" id="settings-panel-preferences" aria-labelledby="settings-tab-preferences" tabindex="0" hidden><h3>User preferences</h3><p>Saved by the shared backend. Global, project and session preferences are separate. Changes reach the model at its next request.</p><div id="preferences-manager"></div></section>
       <section role="tabpanel" id="settings-panel-account" aria-labelledby="settings-tab-account" tabindex="0" hidden><h3>Account</h3><p>Authentication is shared with CLI and Web clients using the same backend.</p><div class="settings-row"><span><strong>Current account</strong><small id="settings-account-status"></small></span><button type="button" class="quiet-button" id="settings-manage-account">Manage account</button></div></section>
-    </div></div><footer class="settings-footer">Preferences are saved in this browser. Rendering updates immediately; output instructions apply only to new sessions.</footer>
+    </div></div><footer class="settings-footer">Display settings are saved in this browser. User preferences and task graph settings are saved by the shared backend.</footer>
   </div>`);
   const root = $("#global-settings");
   const dialog = root.closest("dialog");
@@ -3201,6 +3203,7 @@ function openGlobalSettings(category = "appearance") {
       root.querySelector(`#settings-panel-${key}`).hidden = key !== id;
       if (key === id && focus) tab.focus();
     }
+    if (id === "preferences") mountPreferences(root.querySelector("#preferences-manager"));
   };
   root.addEventListener("click", event => {
     const tab = event.target.closest("[data-settings-tab]");
@@ -3233,6 +3236,119 @@ function openGlobalSettings(category = "appearance") {
   syncGlobalSettings();
   selectCategory(categories.some(([id]) => id === category) ? category : "appearance");
   if (state.connected) graphView.loadDefault();
+}
+
+function mountPreferences(container) {
+  const escapeHtml = esc;
+  if (!container || container.dataset.mounted) return;
+  container.dataset.mounted = "true";
+  const threadId = state.activeThread?.thread?.id || null;
+  const cwd = state.activeThread?.thread?.cwd || state.cwd || null;
+  let data;
+  const request = async payload => (await api("preferences", { threadId, cwd, request: payload })).result;
+  const error = message => {
+    const status = container.querySelector("[data-preference-status]");
+    if (status) status.textContent = message;
+  };
+  const refresh = async () => {
+    container.innerHTML = '<p role="status">Loading preferences…</p>';
+    try {
+      data = await request({ op: "list" });
+      if (!container.isConnected) return;
+      render();
+    } catch (failure) {
+      if (container.isConnected) container.innerHTML = `<p class="settings-error" role="alert">${escapeHtml(failure.message)}</p><button type="button" class="quiet-button" data-preference-retry>Retry</button>`;
+    }
+  };
+  const render = () => {
+    const delivered = data.session?.delivered?.entries || [];
+    const selected = data.snapshot?.entries || [];
+    const entries = (data.entries || []).filter(entry => entry.state !== "retracted");
+    const settings = data.settings || {};
+    container.innerHTML = `
+      <label class="settings-row"><span><strong>Use saved preferences</strong><small>Shared across Codex2 clients.</small></span><input type="checkbox" data-preference-setting="enabled" ${settings.enabled ? "checked" : ""} ${data.read_only ? "disabled" : ""}></label>
+      <label class="settings-row"><span><strong>Extract preferences automatically</strong><small>At compaction and after a long idle period. Uses a separate model request.</small></span><input type="checkbox" data-preference-setting="auto_extract" ${settings.auto_extract ? "checked" : ""} ${data.read_only ? "disabled" : ""}></label>
+      <label class="settings-row"><span>Idle interval (minutes)</span><input type="number" min="1" max="10080" data-preference-setting="idle_seconds" value="${Math.round((settings.idle_seconds || 3600) / 60)}" ${data.read_only ? "disabled" : ""}></label>
+      <p>${threadId ? `Current session: ${delivered.length} loaded, ${selected.length} selected for the next request.` : "Select a session to inspect what its model has loaded. Global and project preferences can be managed here."}</p>
+      ${threadId ? `<details class="preference-entry"><summary>Loaded context snapshot (${delivered.length})</summary>${delivered.length ? delivered.map(entry => `<p>${escapeHtml(entry.text || "Text unavailable")}<small> · ${escapeHtml(entry.id)} · revision ${entry.revision}</small></p>`).join("") : '<p>No preferences have been loaded into this session yet.</p>'}</details><details class="preference-entry"><summary>Selected for the next request (${selected.length})</summary>${selected.map(entry => `<p>${escapeHtml(entry.text)}<small> · ${escapeHtml(entry.category)}</small></p>`).join("") || '<p>No selected preferences.</p>'}${data.snapshot?.omitted ? `<p>${data.snapshot.omitted} entries exceed the context budget.</p>` : ''}</details>` : ''}
+      <div class="preference-toolbar"><select data-preference-filter aria-label="Filter preferences"><option value="all">All preferences</option><option value="loaded">Loaded in this session</option><option value="candidate">Candidates</option><option value="global">Global</option><option value="project">Project</option><option value="session">Session</option></select><button type="button" class="quiet-button" data-preference-refresh>Refresh</button><button type="button" class="quiet-button" data-preference-new ${data.read_only ? "disabled" : ""}>Add preference</button>${threadId && !data.read_only ? '<button type="button" class="quiet-button" data-preference-extract>Extract now</button>' : ''}</div>
+      <p data-preference-status role="status" class="settings-error"></p>
+      ${data.extraction ? `<p>Last extraction: ${escapeHtml(data.extraction.state)}${data.extraction.error ? ` · ${escapeHtml(data.extraction.error)}` : ""}</p>` : ""}
+      <div class="preference-list">${entries.map(entry => {
+        const actual = delivered.some(saved => saved.id === entry.id && saved.revision === entry.revision);
+        const pending = selected.some(saved => saved.id === entry.id && saved.revision === entry.revision);
+        const muted = (data.session?.disabled || []).includes(entry.id);
+        return `<details class="preference-entry" data-preference-id="${escapeHtml(entry.id)}" data-preference-scope="${escapeHtml(entry.scope)}" data-preference-state="${escapeHtml(entry.state)}" data-preference-loaded="${actual}"><summary><span>${escapeHtml(entry.text)}</span><small>${escapeHtml(entry.category)} · ${escapeHtml(entry.scope)} · ${actual ? "Loaded" : pending ? "Pending next request" : muted ? "Muted in session" : escapeHtml(entry.state)}</small></summary><p>${escapeHtml(entry.condition || "No additional condition")}</p><p>${escapeHtml(entry.id)} · ${escapeHtml(entry.origin)} · revision ${entry.revision}</p><div class="preference-toolbar"><button type="button" class="quiet-button" data-preference-edit ${data.read_only ? "disabled" : ""}>Edit</button><button type="button" class="quiet-button" data-preference-toggle ${data.read_only ? "disabled" : ""}>${entry.state === "active" ? "Disable" : entry.state === "candidate" ? "Accept" : "Enable"}</button>${threadId ? `<button type="button" class="quiet-button" data-preference-mute>${muted ? "Unmute" : "Mute in this session"}</button>` : ""}<button type="button" class="quiet-button" data-preference-delete ${data.read_only ? "disabled" : ""}>Delete</button></div>${entry.evidence?.length ? `<p>Source conversation: ${escapeHtml(entry.source_thread || "")}<br>Evidence: ${entry.evidence.map(escapeHtml).join(", ")}</p>` : ""}</details>`;
+      }).join("") || "<p>No saved preferences.</p>"}</div>
+      ${threadId ? `<label class="settings-row"><span>Load a category for this session</span><select data-preference-load aria-label="Load preference category"><option value="">Choose…</option>${(data.categories || []).map(category => `<option>${escapeHtml(category)}</option>`).join("")}</select></label>` : ""}
+      <div data-preference-editor hidden></div>`;
+    for (const row of container.querySelectorAll("[data-preference-id]")) {
+      if (data.read_only) row.querySelector("[data-preference-mute]")?.setAttribute("disabled", "");
+      const entry = data.entries.find(entry => entry.id === row.dataset.preferenceId);
+      if (!entry.evidence?.length) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet-button";
+      button.dataset.preferenceSource = "";
+      button.textContent = "View source";
+      row.append(button);
+    }
+  };
+  const mutate = async payload => {
+    error("Saving…");
+    try { await request(payload); await refresh(); }
+    catch (failure) { error(failure.message); }
+  };
+  const edit = entry => {
+    const editor = container.querySelector("[data-preference-editor]");
+    editor.hidden = false;
+    editor.innerHTML = `<form data-preference-form><h4>${entry ? "Edit preference" : "Add preference"}</h4><label>Preference<textarea name="text" required maxlength="1200">${escapeHtml(entry?.text || "")}</textarea></label><label>Category<select name="category">${data.categories.map(category => `<option ${entry?.category === category ? "selected" : ""}>${escapeHtml(category)}</option>`).join("")}</select></label><label>Scope<select name="scope">${["session", "project", "global"].filter(scope => scope !== "session" || threadId).map(scope => `<option ${entry?.scope === scope ? "selected" : ""}>${scope}</option>`).join("")}</select></label><label>Applies when<input name="condition" maxlength="300" value="${escapeHtml(entry?.condition || "")}"></label><label><input type="checkbox" name="always" ${entry?.always ? "checked" : ""}> Always load</label><input type="hidden" name="id" value="${escapeHtml(entry?.id || "")}"><div class="preference-toolbar"><button class="quiet-button" type="submit">Save</button><button class="quiet-button" type="button" data-preference-cancel>Cancel</button></div></form>`;
+    editor.querySelector("textarea").focus();
+  };
+  container.addEventListener("click", async event => {
+    if (event.target.closest("[data-preference-refresh], [data-preference-retry]")) refresh();
+    if (event.target.closest("[data-preference-extract]")) mutate({ op: "extract" });
+    if (event.target.closest("[data-preference-new]")) edit(null);
+    if (event.target.closest("[data-preference-cancel]")) container.querySelector("[data-preference-editor]").hidden = true;
+    const row = event.target.closest("[data-preference-id]");
+    if (!row) return;
+    const entry = data.entries.find(entry => entry.id === row.dataset.preferenceId);
+    const sourceButton = event.target.closest("[data-preference-source]");
+    if (sourceButton) {
+      sourceButton.disabled = true;
+      try {
+        const source = await request({ op: "detail", id: entry.id });
+        if (!row.isConnected) return;
+        const text = document.createElement("pre");
+        text.className = "preference-source";
+        text.textContent = (source.evidence || []).map(item => `${item.role}: ${item.text}`).join("\n\n") || "Source evidence is unavailable.";
+        if (source.omitted_evidence) text.textContent += "\n\nAdditional evidence omitted from this preview.";
+        sourceButton.replaceWith(text);
+      } catch (failure) { sourceButton.disabled = false; error(failure.message); }
+    }
+    if (event.target.closest("[data-preference-edit]")) edit(entry);
+    if (event.target.closest("[data-preference-toggle]")) mutate({ op: entry.state === "active" ? "disable" : "enable", id: entry.id });
+    if (event.target.closest("[data-preference-delete]")) mutate({ op: "delete", id: entry.id });
+    if (event.target.closest("[data-preference-mute]")) mutate({ op: "override", id: entry.id, disabled: !(data.session?.disabled || []).includes(entry.id) });
+  });
+  container.addEventListener("change", event => {
+    if (event.target.matches("[data-preference-setting]")) {
+      const key = event.target.dataset.preferenceSetting;
+      mutate({ op: "settings", settings: { ...data.settings, [key]: key === "idle_seconds" ? Number(event.target.value) * 60 : event.target.checked } });
+    }
+    if (event.target.matches("[data-preference-load]") && event.target.value) mutate({ op: "load", categories: [event.target.value] });
+    if (event.target.matches("[data-preference-filter]")) {
+      const filter = event.target.value;
+      for (const row of container.querySelectorAll("[data-preference-id]")) row.hidden = !(filter === "all" || filter === "loaded" && row.dataset.preferenceLoaded === "true" || filter === "candidate" && row.dataset.preferenceState === "candidate" || row.dataset.preferenceScope === filter);
+    }
+  });
+  container.addEventListener("submit", event => {
+    if (!event.target.matches("[data-preference-form]")) return;
+    event.preventDefault();
+    const form = new FormData(event.target);
+    mutate({ op: "upsert", ...(form.get("id") ? { id: form.get("id"), expected_revision: data.entries.find(entry => entry.id === form.get("id"))?.revision } : {}), text: form.get("text"), category: form.get("category"), scope: form.get("scope"), condition: form.get("condition"), always: form.has("always") });
+  });
+  refresh();
 }
 
 function showDialog(content, onSubmit) {
@@ -3277,6 +3393,8 @@ function resizeComposer() {
 const slashCommands = [
   ["/new", "New session", false, "[directory]"],
   ["/status", "Session configuration and token usage", true],
+  ["/preferences", "Manage saved user preferences", false],
+  ["/prefs", "Manage saved user preferences", false],
   ["/messages", "User message directory", true],
   ["/agents", "Subagents and their conversations", true],
   ["/graph", "Task graph and saved results", true],
@@ -3327,6 +3445,7 @@ async function runSlashCommand(raw) {
   switch (command) {
     case "/new": if (argument) await startThread(argument); else openNewThreadDialog(); break;
     case "/status": showSessionStatus(); break;
+    case "/preferences": case "/prefs": openGlobalSettings("preferences"); break;
     case "/messages": openUserMessageIndex(); break;
     case "/agents": agentsView.open(); break;
     case "/graph": graphView.open(); break;

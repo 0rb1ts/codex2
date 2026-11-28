@@ -266,6 +266,7 @@ mod mcp_refresh;
 mod mcp_runtime;
 pub(crate) mod multi_agents;
 mod plugin_selection;
+mod preferences;
 mod realtime_history;
 mod retained_context;
 mod review;
@@ -4050,6 +4051,16 @@ impl Session {
             .chain(items.into_iter().map(RolloutItem::ResponseItem))
             .collect::<Vec<_>>();
         let persisted = self.persist_rollout_items(&rollout_items).await;
+        if persisted {
+            if self
+                .capture_preference_evidence(&response_items, &turn_context.sub_id)
+                .await
+                == Some(true)
+            {
+                self.start_preference_extraction(turn_context, true, false)
+                    .await;
+            }
+        }
         drop(settings_guard);
         if persisted && let Some(revision) = mcp_revision {
             self.services
@@ -4092,10 +4103,22 @@ impl Session {
             .lock()
             .await
             .history
-            .set_world_state_baseline(world_state_snapshot);
+            .set_world_state_baseline(world_state_snapshot.clone());
         // Record the patch after the context it describes is present in model history.
         if let Some(world_state_item) = world_state_item {
             self.persist_rollout_items(&[RolloutItem::WorldState(world_state_item)])
+                .await;
+        }
+        if let Some(handle) = self
+            .services
+            .thread_extension_data
+            .get::<codex_preferences_extension::PreferencesHandle>()
+            && let Some(value) = world_state_snapshot.into_object().get("user_preferences")
+            && let Ok(snapshot) = serde_json::from_value(value.clone())
+        {
+            let _ = handle
+                .store
+                .delivered(&self.thread_id.to_string(), snapshot)
                 .await;
         }
         Ok(Arc::new(world_state))

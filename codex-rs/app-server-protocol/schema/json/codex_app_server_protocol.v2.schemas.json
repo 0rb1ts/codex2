@@ -2507,6 +2507,30 @@
             },
             "method": {
               "enum": [
+                "preferences"
+              ],
+              "title": "PreferencesRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/PreferencesParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "PreferencesRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/list"
               ],
               "title": "Thread/listRequestMethod",
@@ -14696,6 +14720,40 @@
         "marketplaceName",
         "pluginNames"
       ],
+      "type": "object"
+    },
+    "PreferencesParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": true,
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "PreferencesParams",
+      "type": "object"
+    },
+    "PreferencesResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "result": true
+      },
+      "required": [
+        "result"
+      ],
+      "title": "PreferencesResponse",
       "type": "object"
     },
     "ProcessExitedNotification": {

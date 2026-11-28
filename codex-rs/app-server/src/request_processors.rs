@@ -560,6 +560,7 @@ mod mcp_processor;
 mod memory_status;
 mod persisted_resume_settings;
 mod plugins;
+mod preferences;
 mod process_exec_processor;
 mod projects;
 mod remote_control_processor;

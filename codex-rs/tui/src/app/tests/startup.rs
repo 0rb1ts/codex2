@@ -2094,7 +2094,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
             history_mode: None,
         };
         Box::pin(app.resume_target_session(&mut tui, &mut server, target.clone())).await?;
-        assert!(app.chat_widget.has_provider_error());
+        assert!(!app.chat_widget.has_provider_error());
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
         let turns = app.thread_event_channels[&thread_id]
             .store
@@ -2103,7 +2103,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
             .snapshot()
             .turns;
         assert!(serde_json::to_string(&turns)?.contains("Saved provider history"));
-        assert!(!app.ignore_same_thread_resume(&target));
+        assert!(app.ignore_same_thread_resume(&target));
         app.chat_widget
             .apply_external_edit("Preserved draft".into());
         for current_provider in ["other_provider", "missing_provider"] {
@@ -2125,7 +2125,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
                 assert!(
                     app.agents_overview.input_states[&thread_id]
                         .provider_error
-                        .is_some()
+                        .is_none()
                 );
             }
             std::fs::write(
@@ -2154,13 +2154,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
                 }
             }
             let input = app.chat_widget.capture_thread_input_state().unwrap();
-            let expected_error = (current_provider != "missing_provider").then(|| {
-                codex_app_server_protocol::ModelProviderError::ModelProviderMismatch {
-                    model_provider: "missing_provider".into(),
-                    current_model_provider: current_provider.into(),
-                }
-            });
-            assert_eq!(input.provider_error, expected_error);
+            assert_eq!(input.provider_error, None);
             assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
             assert_eq!(
                 app.chat_widget.composer_text_with_pending(),

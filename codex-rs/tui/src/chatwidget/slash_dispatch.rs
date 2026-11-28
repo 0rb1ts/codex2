@@ -412,6 +412,10 @@ impl ChatWidget {
             SlashCommand::Graph => {
                 self.app_event_tx.send(AppEvent::OpenTaskGraph);
             }
+            SlashCommand::Preferences => {
+                self.app_event_tx
+                    .send(AppEvent::PreferencesCommand(String::new()));
+            }
             SlashCommand::MultiAgents => {
                 self.app_event_tx.send(AppEvent::OpenAgentPicker);
             }
@@ -889,6 +893,10 @@ impl ChatWidget {
                     self.add_error_message("Usage: /mcp [verbose | login <name>]".to_string());
                 }
             }
+            SlashCommand::Preferences => {
+                self.app_event_tx
+                    .send(AppEvent::PreferencesCommand(trimmed.to_string()));
+            }
             SlashCommand::Keymap => match trimmed.to_ascii_lowercase().as_str() {
                 "" => self.open_keymap_picker(),
                 "debug" => {
@@ -1346,6 +1354,7 @@ impl ChatWidget {
             | SlashCommand::Keymap
             | SlashCommand::Agents
             | SlashCommand::Graph
+            | SlashCommand::Preferences
             | SlashCommand::MultiAgents
             | SlashCommand::Permissions
             | SlashCommand::ElevateSandbox

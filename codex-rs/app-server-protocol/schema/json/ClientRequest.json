@@ -2868,6 +2868,27 @@
       ],
       "type": "object"
     },
+    "PreferencesParams": {
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": true,
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "type": "object"
+    },
     "ProcessTerminalSize": {
       "description": "PTY size in character cells for `process/spawn` PTY sessions.",
       "properties": {
@@ -7072,6 +7093,30 @@
         "params"
       ],
       "title": "Thread/taskGraphRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "preferences"
+          ],
+          "title": "PreferencesRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/PreferencesParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "PreferencesRequest",
       "type": "object"
     },
     {

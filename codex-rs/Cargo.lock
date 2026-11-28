@@ -2117,6 +2117,8 @@ dependencies = [
  "codex-network-proxy",
  "codex-otel",
  "codex-plugin",
+ "codex-preferences",
+ "codex-preferences-extension",
  "codex-prompts",
  "codex-protocol",
  "codex-queue-extension",
@@ -3001,6 +3003,8 @@ dependencies = [
  "codex-network-proxy",
  "codex-otel",
  "codex-plugin",
+ "codex-preferences",
+ "codex-preferences-extension",
  "codex-prompts",
  "codex-protocol",
  "codex-protocol-test-support",
@@ -3010,6 +3014,7 @@ dependencies = [
  "codex-rollout-trace",
  "codex-runtime-agent-instance",
  "codex-sandboxing",
+ "codex-secrets",
  "codex-shell-command",
  "codex-skills",
  "codex-skills-extension",
@@ -3063,6 +3068,7 @@ dependencies = [
  "rand 0.9.3",
  "regex-lite",
  "rmcp",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serial_test",
@@ -4512,6 +4518,36 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "codex-preferences"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "codex-state",
+ "codex-utils-absolute-path",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "codex-preferences-extension"
+version = "0.0.0"
+dependencies = [
+ "codex-extension-api",
+ "codex-preferences",
+ "codex-protocol",
+ "codex-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

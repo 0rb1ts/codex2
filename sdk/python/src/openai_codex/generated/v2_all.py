@@ -3646,6 +3646,22 @@ class PluginsMigration(BaseModel):
     plugin_names: Annotated[list[str], Field(alias="pluginNames")]
 
 
+class PreferencesParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    cwd: str | None = None
+    request: Any
+    thread_id: Annotated[str | None, Field(alias="threadId")] = None
+
+
+class PreferencesResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    result: Any
+
+
 class ProcessExitedNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -5741,6 +5757,7 @@ class SubAgentActivityThreadItem(BaseModel):
             description="Resolved model at sub-agent creation; absent from older records and other activities."
         ),
     ] = None
+    prompt: str | None = None
     reasoning_effort: Annotated[
         ReasoningEffort | None,
         Field(
@@ -6702,6 +6719,21 @@ class ThreadStatusChangedNotification(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
+class ThreadTaskGraphParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    request: Any
+    thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ThreadTaskGraphResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    result: Any
+
+
 class TurnStartedThreadTimelineEntry(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -7557,6 +7589,24 @@ class ThreadRevertRequest(BaseModel):
     id: RequestId
     method: Annotated[Literal["thread/revert"], Field(title="Thread/revertRequestMethod")]
     params: ThreadRevertParams
+
+
+class ThreadTaskGraphRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[Literal["thread/taskGraph"], Field(title="Thread/taskGraphRequestMethod")]
+    params: ThreadTaskGraphParams
+
+
+class PreferencesRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[Literal["preferences"], Field(title="PreferencesRequestMethod")]
+    params: PreferencesParams
 
 
 class ThreadSectionListRequest(BaseModel):
@@ -13557,6 +13607,8 @@ class ClientRequest(
         | ThreadShellCommandRequest
         | ThreadApproveGuardianDeniedActionRequest
         | ThreadRevertRequest
+        | ThreadTaskGraphRequest
+        | PreferencesRequest
         | ThreadListRequest
         | ThreadSectionListRequest
         | ThreadSectionCreateRequest
@@ -13668,6 +13720,8 @@ class ClientRequest(
         | ThreadShellCommandRequest
         | ThreadApproveGuardianDeniedActionRequest
         | ThreadRevertRequest
+        | ThreadTaskGraphRequest
+        | PreferencesRequest
         | ThreadListRequest
         | ThreadSectionListRequest
         | ThreadSectionCreateRequest

@@ -14,7 +14,7 @@ def main():
 
     environment = dict(os.environ)
     environment.setdefault("CARGO_TARGET_DIR", str(Path.home() / ".cache/codex-target"))
-    rust_info = subprocess.check_output(["rustc", "-vV"], text=True)
+    rust_info = subprocess.check_output(["rustc", "-vV"], text=True, cwd=root / "codex-rs")
     target = environment.get("CARGO_BUILD_TARGET") or next(line.removeprefix("host: ") for line in rust_info.splitlines() if line.startswith("host: "))
     environment.update(resolve_codex_v8_cargo_env(
         TARGET_SPECS[target], cache_root=Path.home() / ".cache/codex2-build",
@@ -24,7 +24,7 @@ def main():
         "-p", "codex-cli", "-p", "codex-web-ui", "-p", "codex-code-mode-host",
         "--bin", "codex", "--bin", "codex-web", "--bin", "codex-code-mode-host",
         "-j", environment.get("CARGO_BUILD_JOBS", "1"),
-    ], env=environment, check=True)
+    ], env=environment, cwd=root / "codex-rs", check=True)
 
 
 if __name__ == "__main__":

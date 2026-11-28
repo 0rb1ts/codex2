@@ -1615,6 +1615,9 @@ impl MessageProcessor {
             ClientRequest::ThreadTaskGraph { params, .. } => {
                 Box::pin(self.thread_processor.task_graph(params)).await
             }
+            ClientRequest::Preferences { params, .. } => {
+                Box::pin(self.thread_processor.preferences(params)).await
+            }
             ClientRequest::ThreadItemsList { params, .. } => {
                 self.thread_processor.thread_items_list(params).await
             }

@@ -305,18 +305,67 @@ name = "Gateway"
         .await?;
     let default_manager =
         ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
-    let error = default_manager
+    default_manager
         .check_thread_model_provider_for_input(&current)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn resume_provider_selection_uses_current_defaults_and_respects_policy() -> Result<()> {
+    let home = tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = 'current'\n[model_providers.current]\nname = 'Current'\n[model_providers.explicit]\nname = 'Explicit'\n",
+    )?;
+    let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
+    let config = manager
+        .load_for_resume(None, ConfigOverrides::default(), None)
+        .await?;
+    assert_eq!(config.model_provider_id, "current");
+    let explicit = manager
+        .load_for_resume(
+            None,
+            ConfigOverrides {
+                model_provider: Some("explicit".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    assert_eq!(explicit.model_provider_id, "explicit");
+    manager
+        .check_thread_model_provider_for_input(&explicit)
+        .await?;
+    let missing = manager
+        .load_for_resume(
+            None,
+            ConfigOverrides {
+                model_provider: Some("missing".into()),
+                ..Default::default()
+            },
+            None,
+        )
         .await
         .unwrap_err();
-    assert_eq!(
-        error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<ModelProviderError>()),
-        Some(&ModelProviderError::ModelProviderMismatch {
-            model_provider: "gateway".into(),
-            current_model_provider: "openai".into(),
-        })
+    assert!(missing.to_string().contains("missing"));
+    let policy_manager = ConfigManager::new_for_tests(
+        home.path().to_path_buf(),
+        Vec::new(),
+        LoaderOverrides::without_managed_config_for_tests(),
+        CloudConfigBundleFixture::loader_with_enterprise_requirement("model_provider = 'current'"),
     );
+    let denied = policy_manager
+        .load_for_resume(
+            None,
+            ConfigOverrides {
+                model_provider: Some("explicit".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
     Ok(())
 }

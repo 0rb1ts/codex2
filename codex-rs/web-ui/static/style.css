@@ -1410,3 +1410,12 @@ body.embedded-question .topbar { padding-left: 12px; }
   .change-detail-link { flex-wrap: wrap; }
   .chat-tool-body .change-detail-path { flex-basis: calc(100% - 28px); }
 }
+.preference-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.preference-entry { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.preference-entry summary { cursor: pointer; }
+.preference-entry summary span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.preference-entry summary small { display: block; opacity: .65; margin-top: 5px; }
+.preference-source { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; font: inherit; }
+[data-preference-editor] form { display: grid; gap: 12px; margin-top: 18px; }
+[data-preference-editor] label { display: grid; gap: 6px; }
+[data-preference-editor] textarea { min-height: 100px; resize: vertical; }

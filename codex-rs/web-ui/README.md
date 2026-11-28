@@ -369,3 +369,6 @@ npm test
 Tests serve local assets and simulate the WebSocket protocol. They do not send
 model requests or alter real sessions. Desktop and mobile screenshots are
 written under `frontend/test-results/`.
+## User preferences
+
+Open **Settings → Preferences** or use `/prefs` to manage global, project and session preferences through the shared backend. The panel distinguishes saved values from versions already loaded into the current model context. See [the user preferences guide](../../docs/user-preferences.md) for TUI commands, extraction triggers and rewind behavior.

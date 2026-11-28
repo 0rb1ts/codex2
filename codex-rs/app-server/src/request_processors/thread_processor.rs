@@ -252,20 +252,12 @@ fn merge_persisted_resume_metadata(
     request_overrides: &mut Option<HashMap<String, serde_json::Value>>,
     typesafe_overrides: &mut ConfigOverrides,
     persisted_metadata: &ThreadMetadata,
+    selected_provider: &str,
 ) {
     let has_model_override =
         has_model_resume_override(request_overrides.as_ref(), typesafe_overrides);
 
-    // Model and reasoning overrides do not imply a provider change.
-    if typesafe_overrides.model_provider.is_none()
-        && !request_overrides
-            .as_ref()
-            .is_some_and(|overrides| overrides.contains_key("model_provider"))
-    {
-        typesafe_overrides.model_provider = Some(persisted_metadata.model_provider.clone());
-    }
-
-    if has_model_override {
+    if has_model_override || persisted_metadata.model_provider != selected_provider {
         return;
     }
 
@@ -2262,7 +2254,10 @@ impl ThreadRequestProcessor {
         let graph_handle = thread
             .thread_extension_data()
             .get::<codex_task_graph_extension::GraphHandle>();
-        let graph_rewind_turns = if graph_handle.is_some() {
+        let preferences_handle = thread
+            .thread_extension_data()
+            .get::<codex_preferences_extension::PreferencesHandle>();
+        let graph_rewind_turns = if graph_handle.is_some() || preferences_handle.is_some() {
             let mut turns = std::collections::BTreeSet::new();
             let mut cursor = None;
             let mut result = Ok(());
@@ -2470,6 +2465,12 @@ impl ThreadRequestProcessor {
             })
             .await
             .map_err(|err| thread_store_mutation_error("revert", err));
+        if revert_result.is_ok()
+            && let (Some(handle), Some(turns)) = (&preferences_handle, &graph_rewind_turns)
+            && let Err(error) = handle.store.rewind(&thread_id.to_string(), turns).await
+        {
+            tracing::warn!(%error, "conversation reverted but preference reconciliation failed");
+        }
         if revert_result.is_ok()
             && let (Some(handle), Some(turns)) = (&graph_handle, graph_rewind_turns)
             && let Err(error) = handle
@@ -4345,36 +4346,34 @@ impl ThreadRequestProcessor {
                 // Config loading can call back into Desktop; release both locks during host work.
                 drop(_goal_resume_guard);
                 drop(_thread_list_state_permit);
-                let config = self
+                let mut config = self
                     .config_manager
                     .load_for_resume(
-                        resume_source_thread
-                            .as_ref()
-                            .map(|thread| thread.model_provider.as_str())
-                            .filter(|provider| !provider.is_empty())
-                            .or_else(|| {
-                                config_state
-                                    .persisted_metadata
-                                    .as_ref()
-                                    .map(|metadata| metadata.model_provider.as_str())
-                            })
-                            .or_else(|| match &thread_history {
-                                InitialHistory::Resumed(resumed) => {
-                                    resumed.history.iter().find_map(|item| match item {
-                                        RolloutItem::SessionMeta(meta) => {
-                                            meta.meta.model_provider.as_deref()
-                                        }
-                                        _ => None,
-                                    })
-                                }
-                                _ => None,
-                            }),
-                        request_overrides,
-                        typesafe_overrides,
-                        history_cwd,
+                        request_overrides.clone(),
+                        typesafe_overrides.clone(),
+                        history_cwd.clone(),
                     )
                     .await
                     .map_err(|err| config_load_error(&err))?;
+                if let Some(metadata) = config_state.persisted_metadata.as_ref() {
+                    let previous_model = typesafe_overrides.model.clone();
+                    let previous_overrides = request_overrides.clone();
+                    merge_persisted_resume_metadata(
+                        &mut request_overrides,
+                        &mut typesafe_overrides,
+                        metadata,
+                        &config.model_provider_id,
+                    );
+                    if previous_model != typesafe_overrides.model
+                        || previous_overrides != request_overrides
+                    {
+                        config = self
+                            .config_manager
+                            .load_for_resume(request_overrides, typesafe_overrides, history_cwd)
+                            .await
+                            .map_err(|err| config_load_error(&err))?;
+                    }
+                }
                 *prepared_config = Some(PreparedResumeConfig {
                     state: config_state,
                     config,
@@ -4390,14 +4389,33 @@ impl ThreadRequestProcessor {
                 return Ok(ControlFlow::Continue(()));
             }
         };
-        if clear_reasoning_effort {
+        let provider_changed = resume_source_thread
+            .as_ref()
+            .map(|thread| thread.model_provider.as_str())
+            .or_else(|| {
+                config_state
+                    .persisted_metadata
+                    .as_ref()
+                    .map(|metadata| metadata.model_provider.as_str())
+            })
+            .or_else(|| match &thread_history {
+                InitialHistory::Resumed(resumed) => {
+                    resumed.history.iter().find_map(|item| match item {
+                        RolloutItem::SessionMeta(meta) => meta.meta.model_provider.as_deref(),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .is_some_and(|provider| !provider.is_empty() && provider != config.model_provider_id);
+        if clear_reasoning_effort && !provider_changed {
             config.model_reasoning_effort = None;
         }
         if let Some(settings) = persisted_model_settings {
-            if restore_service_tier {
+            if restore_service_tier && !provider_changed {
                 config.service_tier.clone_from(&settings.service_tier);
             }
-            if restore_summary {
+            if restore_summary && !provider_changed {
                 config.model_reasoning_summary = settings.reasoning_summary;
             }
             if restore_personality {
@@ -4692,14 +4710,12 @@ impl ThreadRequestProcessor {
                 typesafe_overrides,
             );
         }
-        let state_db_ctx = self.state_db.clone()?;
-        let persisted_metadata = state_db_ctx
+        let state_db_ctx = self.state_db.as_ref()?;
+        state_db_ctx
             .get_thread(resumed_history.conversation_id)
             .await
             .ok()
-            .flatten()?;
-        merge_persisted_resume_metadata(request_overrides, typesafe_overrides, &persisted_metadata);
-        Some(persisted_metadata)
+            .flatten()
     }
 
     #[expect(

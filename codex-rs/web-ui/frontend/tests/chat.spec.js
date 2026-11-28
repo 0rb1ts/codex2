@@ -72,6 +72,26 @@ async function setup(page) {
         if (window.mockHoldMethods?.includes(request.method)) { this.held.push(request); return; }
         if (['turn/start', 'turn/steer', 'turn/interrupt'].includes(request.method)) { this.held.push(request); return; }
         let result = {};
+        if (request.method === 'preferences') {
+          const source = window.mockPreferences ||= {
+            entries: [{ id: 'p1', key: 'language', text: 'Use Chinese', category: 'communication', scope: 'global', scope_id: '', state: 'active', origin: 'manual', revision: 2, condition: '', evidence: [], always: true }],
+            session: { delivered: { entries: [{ id: 'p1', revision: 1, text: 'Use English' }] }, disabled: [] },
+            snapshot: { entries: [{ id: 'p1', revision: 2 }] },
+            settings: { enabled: true, auto_extract: true, idle_seconds: 3600 },
+            categories: ['communication', 'development', 'environment', 'math', 'research', 'interface', 'collaboration'],
+          };
+          const args = request.params.request;
+          if (args.op === 'settings') source.settings = args.settings;
+          if (args.op === 'upsert') {
+            let entry = source.entries.find(entry => entry.id === args.id);
+            if (!entry) { entry = { id: `p${source.entries.length + 1}`, revision: 0, state: 'active', origin: 'manual', evidence: [] }; source.entries.push(entry); }
+            Object.assign(entry, args, { revision: entry.revision + 1 });
+          }
+          if (args.op === 'override') source.session.disabled = args.disabled ? [args.id] : [];
+          if (args.op === 'delete') source.entries.find(entry => entry.id === args.id).state = 'retracted';
+          if (args.op === 'disable') source.entries.find(entry => entry.id === args.id).state = 'disabled';
+          result = { result: source };
+        }
         if (request.method === 'config/read') result = { config: { features: { task_graph: Boolean(window.top.mockTaskGraphDefault) }, developer_instructions: window.mockDeveloperInstructions ?? null } };
         if (request.method === 'config/batchWrite') window.top.mockTaskGraphDefault = request.params.edits.find(edit => edit.keyPath === 'features.task_graph')?.value;
         if (request.method === 'account/read') result = window.mockAccountResponse || { account: null, requiresOpenaiAuth: false };
@@ -221,6 +241,46 @@ async function seedAgents(page) {
     ] }];
   });
 }
+
+test('preferences distinguish saved revisions from loaded values and preserve scope when editing', async ({ page }) => {
+  const errors = await setup(page);
+  await page.locator('#settings-button').click();
+  await page.locator('[data-settings-tab="preferences"]').click();
+  await expect(page.locator('[data-preference-id="p1"] summary')).toContainText('Pending next request');
+  await page.getByText('Loaded context snapshot (1)', { exact: true }).click();
+  await expect(page.locator('#preferences-manager')).toContainText('Use English');
+  await page.locator('[data-preference-id="p1"] summary').click();
+  await page.locator('[data-preference-edit]').click();
+  await page.locator('[data-preference-form] textarea').fill('Use Chinese by default');
+  await expect(page.locator('[data-preference-form] select[name="scope"]')).toHaveValue('global');
+  await page.locator('[data-preference-form] button[type="submit"]').click();
+  await expect(page.locator('[data-preference-id="p1"] summary')).toContainText('Use Chinese by default');
+  const saved = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'preferences' && request.params.request.op === 'upsert'));
+  expect(saved.params.threadId).toBe('a');
+  expect(saved.params.request.scope).toBe('global');
+  expect(saved.params.request.id).toBe('p1');
+  expect(errors).toEqual([]);
+});
+
+test('preferences allow global management without a selected session and recover from backend failure', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(() => { state.activeThread = null; renderConversation(); });
+  await page.evaluate(() => { window.mockErrors = { preferences: 'Preferences unavailable' }; });
+  await page.locator('#settings-button').click();
+  await page.locator('[data-settings-tab="preferences"]').click();
+  await expect(page.locator('#preferences-manager [role="alert"]')).toHaveText('Preferences unavailable');
+  await page.evaluate(() => { delete window.mockErrors.preferences; });
+  await page.locator('[data-preference-retry]').click();
+  await expect(page.locator('[data-preference-new]')).toBeVisible();
+  await page.locator('[data-preference-new]').click();
+  await page.locator('[data-preference-form] textarea').fill('Preserve code source');
+  await page.locator('[data-preference-form] select[name="scope"]').selectOption('global');
+  await page.locator('[data-preference-form] button[type="submit"]').click();
+  await expect(page.locator('#preferences-manager')).toContainText('Preserve code source');
+  const saved = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'preferences' && request.params.request.op === 'upsert'));
+  expect(saved.params.threadId).toBeNull();
+  expect(errors).toEqual([]);
+});
 
 test('permissions presets update sandbox and approvals together and survive resume', async ({ page }, testInfo) => {
   const errors = await setup(page);
@@ -2380,7 +2440,7 @@ test('Global settings groups preferences, supports keyboard navigation and works
   await page.getByRole('button', { name: 'Global settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('tab')).toHaveCount(4);
+  await expect(dialog.getByRole('tab')).toHaveCount(5);
   await expect(dialog.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
   await dialog.getByRole('combobox', { name: 'Theme', exact: true }).selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -3070,4 +3130,16 @@ test('large diffs navigate hunks and contain long lines on desktop and mobile', 
   await page.getByRole('button', { name: 'Next change', exact: true }).click();
   await expect.poll(() => page.locator('.file-diff-body').evaluate(node => node.scrollWidth <= node.clientWidth + 2)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('diff-dark-mobile.png'), animations: 'disabled' });
+});
+test('session listing includes all providers during pagination and project restoration', async ({ page }) => {
+  const errors = await setup(page);
+  const initial = await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/list' && !request.params.ancestorThreadId));
+  expect(initial.length).toBeGreaterThan(0);
+  expect(initial.every(request => Array.isArray(request.params.modelProviders) && request.params.modelProviders.length === 0)).toBe(true);
+  await page.evaluate(() => { state.threadsNextCursor = 'next'; });
+  await page.evaluate(() => loadMoreThreads());
+  await page.evaluate(() => restoreProject('/workspace/demo'));
+  const listed = await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/list' && !request.params.ancestorThreadId));
+  expect(listed.every(request => Array.isArray(request.params.modelProviders) && request.params.modelProviders.length === 0)).toBe(true);
+  expect(errors).toEqual([]);
 });

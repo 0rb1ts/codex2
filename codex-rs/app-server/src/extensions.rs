@@ -83,6 +83,13 @@ pub(crate) fn thread_extensions(
         codex_queue_extension::install(&mut builder, queue_service);
     }
     codex_history_notes_extension::install(&mut builder, auth_manager.clone());
+    codex_preferences_extension::install(&mut builder, |config: &Config| {
+        codex_preferences_extension::PreferencesConfig {
+            home: config.codex_home.to_path_buf(),
+            cwd: config.cwd.to_path_buf(),
+            ephemeral: config.ephemeral,
+        }
+    });
     codex_task_graph_extension::install(&mut builder, |config: &Config| {
         codex_task_graph_extension::GraphConfig {
             home: config.codex_home.to_path_buf(),

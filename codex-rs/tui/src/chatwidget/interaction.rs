@@ -522,6 +522,25 @@ impl ChatWidget {
         self.transcript.last_agent_markdown.as_deref()
     }
 
+    pub(crate) fn show_preference_prompt(&mut self, entry: serde_json::Value) {
+        let sender = self.app_event_tx.clone();
+        let initial = entry["text"].as_str().unwrap_or_default().to_string();
+        let id = entry["id"].clone();
+        let revision = entry["revision"].clone();
+        let view = CustomPromptView::new(
+            "Edit user preference".into(),
+            "Enter the preference text".into(),
+            initial,
+            Some("Scope and category are preserved. Use /prefs promote to change scope.".into()),
+            Box::new(move |text| {
+                sender.send(AppEvent::PreferencesCommand(
+                    serde_json::json!({"op":"upsert","id":id,"text":text,"expected_revision":revision}).to_string(),
+                ))
+            }),
+        );
+        self.bottom_pane.show_text_prompt(view);
+    }
+
     pub(super) fn show_rename_prompt(&mut self) {
         if !self.ensure_thread_rename_allowed() {
             return;

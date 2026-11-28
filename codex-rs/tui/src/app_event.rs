@@ -333,6 +333,13 @@ pub(crate) enum AppEvent {
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
     OpenTaskGraph,
+    PreferencesCommand(String),
+    EditPreference(serde_json::Value),
+    PreferencesLoaded {
+        backend_id: crate::backend_id::BackendId,
+        thread_id: Option<ThreadId>,
+        result: Result<serde_json::Value, String>,
+    },
     InspectTaskGraphNode {
         thread_id: ThreadId,
         node_id: String,

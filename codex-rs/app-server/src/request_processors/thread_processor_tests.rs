@@ -820,16 +820,14 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(
             typesafe_overrides.model,
             Some("gpt-5.1-codex-max".to_string())
         );
-        assert_eq!(
-            typesafe_overrides.model_provider,
-            Some("mock_provider".to_string())
-        );
+        assert_eq!(typesafe_overrides.model_provider, None);
         assert_eq!(
             request_overrides,
             Some(HashMap::from([(
@@ -857,13 +855,11 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(typesafe_overrides.model, Some("gpt-5.2-codex".to_string()));
-        assert_eq!(
-            typesafe_overrides.model_provider,
-            Some("mock_provider".to_string())
-        );
+        assert_eq!(typesafe_overrides.model_provider, None);
         assert_eq!(
             request_overrides,
             Some(HashMap::from([(
@@ -888,13 +884,11 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(typesafe_overrides.model, None);
-        assert_eq!(
-            typesafe_overrides.model_provider,
-            Some("mock_provider".to_string())
-        );
+        assert_eq!(typesafe_overrides.model_provider, None);
         assert_eq!(
             request_overrides,
             Some(HashMap::from([(
@@ -920,6 +914,7 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(typesafe_overrides.model, None);
@@ -943,13 +938,11 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(typesafe_overrides.model, None);
-        assert_eq!(
-            typesafe_overrides.model_provider,
-            Some("mock_provider".to_string())
-        );
+        assert_eq!(typesafe_overrides.model_provider, None);
         assert_eq!(
             request_overrides,
             Some(HashMap::from([(
@@ -971,13 +964,28 @@ mod thread_processor_behavior_tests {
             &mut request_overrides,
             &mut typesafe_overrides,
             &persisted_metadata,
+            "mock_provider",
         );
 
         assert_eq!(typesafe_overrides.model, None);
-        assert_eq!(
-            typesafe_overrides.model_provider,
-            Some("mock_provider".to_string())
+        assert_eq!(typesafe_overrides.model_provider, None);
+        assert_eq!(request_overrides, None);
+        Ok(())
+    }
+
+    #[test]
+    fn merge_persisted_resume_metadata_does_not_restore_foreign_model_defaults() -> Result<()> {
+        let metadata = test_thread_metadata(Some("old-model"), Some(ReasoningEffort::High))?;
+        let mut request_overrides = None;
+        let mut overrides = ConfigOverrides::default();
+        merge_persisted_resume_metadata(
+            &mut request_overrides,
+            &mut overrides,
+            &metadata,
+            "new-provider",
         );
+        assert_eq!(overrides.model, None);
+        assert_eq!(overrides.model_provider, None);
         assert_eq!(request_overrides, None);
         Ok(())
     }

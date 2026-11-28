@@ -123,6 +123,8 @@ pub(super) async fn maybe_start(
 
     // Prepare outside the lock on the foreground task so its step cannot advance before tool
     // attribution is captured. Keep normalization before attribution capture.
+    sess.start_preference_extraction(turn_context, false, false)
+        .await;
     let prepared_input = prepared_input.await;
     let task_session = Arc::clone(sess);
     let task_step = Arc::clone(step_context);

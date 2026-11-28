@@ -222,6 +222,29 @@ pub struct BackgroundTerminalInfo {
 /// Conduit for the bidirectional stream of messages that compose a thread
 /// (formerly called a conversation) in Codex.
 impl CodexThread {
+    pub async fn extract_user_preferences(&self) -> Result<(), String> {
+        let handle = self
+            .thread_extension_data()
+            .get::<codex_preferences_extension::PreferencesHandle>()
+            .ok_or_else(|| "Preferences are unavailable for this session".to_string())?;
+        if handle.context.read_only {
+            return Err("Subagents cannot extract user preferences".into());
+        }
+        if !handle
+            .store
+            .settings()
+            .await
+            .map_err(|error| error.to_string())?
+            .enabled
+        {
+            return Err("Enable saved preferences before extraction".into());
+        }
+        let turn = self.session.new_default_turn().await;
+        self.session
+            .start_preference_extraction(&turn, false, true)
+            .await;
+        Ok(())
+    }
     pub(crate) fn new(
         session: Arc<Session>,
         io: SessionIo,

@@ -3088,6 +3088,13 @@ impl App {
             }
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
             AppEvent::OpenTaskGraph => self.open_task_graph(app_server, None),
+            AppEvent::PreferencesCommand(command) => self.preferences_command(app_server, &command),
+            AppEvent::EditPreference(entry) => self.chat_widget.show_preference_prompt(entry),
+            AppEvent::PreferencesLoaded {backend_id,thread_id,result} => {
+                if backend_id == app_server.backend_id() && thread_id == self.current_displayed_thread_id() {
+                    self.show_preferences_result(result);
+                }
+            }
             AppEvent::InspectTaskGraphNode { thread_id, node_id } => {
                 if self.current_displayed_thread_id() == Some(thread_id) {
                     self.open_task_graph(app_server, Some(node_id));

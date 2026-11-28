@@ -796,6 +796,11 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadTaskGraphResponse,
     },
+    Preferences => "preferences" {
+        params: v2::PreferencesParams,
+        serialization: global("user-preferences"),
+        response: v2::PreferencesResponse,
+    },
     ThreadList => "thread/list" {
         params: v2::ThreadListParams,
         inspect_params: true,
