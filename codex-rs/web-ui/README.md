@@ -57,6 +57,20 @@ itself with `codex-web`, preserving normal signals and exit status.
 
 ## Run
 
+Workflow design now lives in the separately installed `codex-design` workbench.
+The old `/blueprints` page, toolbar button and `/blueprint` / `/workflow` commands
+are removed from this Chat host. Existing Blueprint data and backend APIs remain
+available for inspection; they are not imported into the new product automatically.
+See [`codex-design/README.md`](../../codex-design/README.md).
+Codex Design architect, builder, worker and supervisor threads are excluded from
+the ordinary project/session list by `originator: codex-design`, a
+`codex_design_*` thread source, or a working directory inside the design home.
+`/btw` opens an ephemeral question that is not saved in session history; `/side`
+explicitly creates a persistent question branch.
+
+Closing a temporary `/btw` panel discards its display and interrupts only that
+temporary request. Ordinary Chat, subagent viewing and task memory remain available.
+
 Start the daemon with the Codex build you want to use, then run the web host:
 
 ```sh
@@ -94,6 +108,14 @@ With no session selected, choices are saved as browser defaults for new sessions
 select Server default in both selectors to clear them. These preferences do not
 rewrite the server configuration or change other sessions. Parent-managed agents
 and saved history views cannot change permissions here.
+
+Approval requests open in a separate modal above Chat and other
+dialogs. Long commands, paths and file details scroll inside the card; decision
+buttons remain outside that scrolling region. Escape leaves the request pending,
+and queued requests preserve the current card's reading position.
+
+Error notifications remain until dismissed. Their text can be selected, scrolled
+and copied using the copy button, including in modal dialogs.
 
 ## Sign in
 
@@ -252,8 +274,11 @@ The current browser surface implements these common TUI workflows:
 - Rewind before a selected user turn (or the last turn with `/rewind`) by calling
   `thread/revert` on the current session. The selected prompt returns to the
   composer for editing; no backup session is created. Files on disk are not
-  reverted, and active turns must be stopped first. Failures keep the original
-  history available for another attempt.
+  reverted, and active turns must be stopped first. A rejected revert keeps the
+  original history. Once committed, the removed suffix disappears immediately;
+  if reloading fails, Retry loading fetches the current history without reverting
+  it again. Activity responses and queued prefetch from an older history view
+  cannot reinsert removed messages or overwrite the new view's loading state.
 - Review command and file-change approval requests. Requests are never
   automatically approved.
 - Use `/new [directory]`, `/model [model]`, `/effort [effort]`, `/review`,

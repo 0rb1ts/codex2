@@ -541,6 +541,37 @@ impl ChatWidget {
         self.bottom_pane.show_text_prompt(view);
     }
 
+    pub(crate) fn show_blueprint_prompt(
+        &mut self,
+        context: crate::app::blueprint::BlueprintContext,
+        input: crate::app::blueprint::BlueprintInput,
+    ) {
+        let sender = self.app_event_tx.clone();
+        let view = CustomPromptView::new(
+            input.title.clone(),
+            "Enter text".into(),
+            input.text.clone(),
+            Some("Changes use the revision you viewed. Failed input is kept for editing.".into()),
+            Box::new(move |text| {
+                let mut input = input.clone();
+                input.text = text;
+                sender.send(AppEvent::BlueprintAction {
+                    context: context.clone(),
+                    action: crate::app::blueprint::BlueprintAction::Submit(input),
+                });
+            }),
+        )
+        .preserve_whitespace();
+        self.bottom_pane.show_text_prompt(view);
+    }
+
+    pub(crate) fn can_bind_blueprint(&self) -> bool {
+        self.thread_id.is_some()
+            && !self.bottom_pane.is_task_running()
+            && !self.review.is_review_mode
+            && !self.external_writer_view
+    }
+
     pub(super) fn show_rename_prompt(&mut self) {
         if !self.ensure_thread_rename_allowed() {
             return;

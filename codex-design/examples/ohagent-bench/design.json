@@ -1,0 +1,1 @@
+{"format":"codex-design","version":1,"id":"ohagent-bench","name":"OpenHarmony · Vulnerability Bench","description":"Labeled historical-source benchmark plus repo-scan mode: region partitioning, budgeted parallel investigators, optional ancestor/repair-diff/oracle KB, adversarial verification, ancestor tracing and blind or assisted scoring.","entry":"workflow.ts"}

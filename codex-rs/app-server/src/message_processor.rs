@@ -1618,6 +1618,14 @@ impl MessageProcessor {
             ClientRequest::Preferences { params, .. } => {
                 Box::pin(self.thread_processor.preferences(params)).await
             }
+            ClientRequest::Workflow { params, .. } => {
+                Box::pin(self.thread_processor.workflow(
+                    &request_id,
+                    params,
+                    session.disconnect.clone(),
+                ))
+                .await
+            }
             ClientRequest::ThreadItemsList { params, .. } => {
                 self.thread_processor.thread_items_list(params).await
             }

@@ -614,6 +614,11 @@ async fn start_listener(
                     if !unloading_state.should_unload_now() {
                         continue;
                     }
+                    if let Some(workflow)=conversation.thread_extension_data().get::<codex_workflow_extension::WorkflowHandle>()
+                        && workflow.keep_loaded_for_execution().await {
+                        unloading_state.note_thread_activity_observed();
+                        continue;
+                    }
                     if matches!(conversation.agent_status().await, AgentStatus::Running) {
                         unloading_state.note_thread_activity_observed();
                         continue;

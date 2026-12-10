@@ -1,0 +1,806 @@
+{
+  "date": "2026-12-01",
+  "model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "status": "Native SELF light re-test completed: 12/12 official and 12/12 property groups. Native hard re-test stopped during design after one bounded reminder; no implementation score. Earlier failures retained.",
+  "swe_dataset": {
+    "name": "princeton-nlp/SWE-bench_Verified",
+    "revision": "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+    "sha256": "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd",
+    "qualification": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-swe-preflight/preflight.json",
+    "F2P": 8,
+    "P2P": 258,
+    "base_control": "8 F2P fail; 258 P2P pass",
+    "reference_control": "all 266 pass",
+    "official_docker_score": false
+  },
+  "hard": {
+    "metrics": {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated",
+      "phases": {
+        "hard": {
+          "task_count": 3,
+          "gate_count": 1,
+          "design_seconds": 156.84,
+          "seconds_to_review": 1276.8320867039984,
+          "baseline_seconds": 1649.4783633270017,
+          "runtime_status": "paused",
+          "baselines": [
+            {
+              "instance_id": "sympy__sympy-16597",
+              "thread_id": "01a23112-65c2-7c01-b16a-289049d1d0c6",
+              "seconds": 81.971
+            },
+            {
+              "instance_id": "sympy__sympy-20438",
+              "thread_id": "01a23113-8b00-7483-8ab7-2612e60a5dcc",
+              "seconds": 797.894
+            },
+            {
+              "instance_id": "sympy__sympy-22080",
+              "thread_id": "01a2311e-cbfa-7722-af42-482682b87d91",
+              "seconds": 767.857
+            }
+          ],
+          "final_run_status": "cancelled"
+        }
+      },
+      "groups": {
+        "hard/blueprint": {
+          "requests": 76,
+          "input_tokens": 3178197,
+          "output_tokens": 54916,
+          "total_tokens": 3233113,
+          "cached_input_tokens": 2314664,
+          "reasoning_output_tokens": 8036,
+          "request_seconds": 2054.437,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 1296.411,
+          "uncached_input_tokens": 863533
+        },
+        "hard/blueprint/t20438": {
+          "requests": 30,
+          "input_tokens": 1525091,
+          "output_tokens": 24458,
+          "total_tokens": 1549549,
+          "cached_input_tokens": 1181805,
+          "reasoning_output_tokens": 710,
+          "request_seconds": 923.516,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 923.514,
+          "uncached_input_tokens": 343286
+        },
+        "hard/baseline": {
+          "requests": 65,
+          "input_tokens": 3207089,
+          "output_tokens": 66396,
+          "total_tokens": 3273485,
+          "cached_input_tokens": 628914,
+          "reasoning_output_tokens": 24746,
+          "request_seconds": 1543.861,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 1543.866,
+          "uncached_input_tokens": 2578175
+        },
+        "hard/baseline/sympy__sympy-22080": {
+          "requests": 19,
+          "input_tokens": 408741,
+          "output_tokens": 21683,
+          "total_tokens": 430424,
+          "cached_input_tokens": 210816,
+          "reasoning_output_tokens": 0,
+          "request_seconds": 753.833,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 753.835,
+          "uncached_input_tokens": 197925
+        },
+        "hard/blueprint/t16597": {
+          "requests": 27,
+          "input_tokens": 1164394,
+          "output_tokens": 18693,
+          "total_tokens": 1183087,
+          "cached_input_tokens": 958208,
+          "reasoning_output_tokens": 0,
+          "request_seconds": 839.983,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 839.982,
+          "uncached_input_tokens": 206186
+        },
+        "hard/blueprint/designer": {
+          "requests": 8,
+          "input_tokens": 252235,
+          "output_tokens": 8180,
+          "total_tokens": 260415,
+          "cached_input_tokens": 141336,
+          "reasoning_output_tokens": 4738,
+          "request_seconds": 152.757,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 152.756,
+          "uncached_input_tokens": 110899
+        },
+        "hard/blueprint/supervisor": {
+          "requests": 11,
+          "input_tokens": 236477,
+          "output_tokens": 3585,
+          "total_tokens": 240062,
+          "cached_input_tokens": 33315,
+          "reasoning_output_tokens": 2588,
+          "request_seconds": 138.181,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 138.181,
+          "uncached_input_tokens": 203162
+        },
+        "hard/baseline/sympy__sympy-20438": {
+          "requests": 42,
+          "input_tokens": 2764428,
+          "output_tokens": 44154,
+          "total_tokens": 2808582,
+          "cached_input_tokens": 396770,
+          "reasoning_output_tokens": 24715,
+          "request_seconds": 709.48,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 709.483,
+          "uncached_input_tokens": 2367658
+        },
+        "hard/baseline/sympy__sympy-16597": {
+          "requests": 4,
+          "input_tokens": 33920,
+          "output_tokens": 559,
+          "total_tokens": 34479,
+          "cached_input_tokens": 21328,
+          "reasoning_output_tokens": 31,
+          "request_seconds": 80.548,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 80.548,
+          "uncached_input_tokens": 12592
+        }
+      },
+      "scores": {
+        "hard": {
+          "blueprint_quality": 0,
+          "baseline_quality": 0,
+          "eligible_for_controlled_efficiency_comparison": false,
+          "time_efficiency_baseline_100": null,
+          "token_efficiency_baseline_100": null,
+          "wall_speedup": null,
+          "observed_duration_ratio": 1.2918522180821355
+        }
+      },
+      "accounting": {
+        "native_responses": 141,
+        "adapter_responses": 141,
+        "native_without_adapter": [],
+        "adapter_without_native": [],
+        "usage_mismatches": [],
+        "zero_usage_responses": [
+          "resp_bench_b9cf1b37089d4d4299f66d86e7c8f938",
+          "resp_bench_ed2e052a302f49ed8a735c9c029ba435"
+        ],
+        "explicit_adapter_failures": [],
+        "unmatched_adapter_usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0
+        },
+        "note": "Cached input and reasoning output are subsets, not extra tokens. Adapter-only usage is reported separately; provider billing may include unfinished calls without usage."
+      }
+    },
+    "blueprint_grade": [
+      {
+        "instance_id": "sympy__sympy-16597",
+        "resolved": false,
+        "changed_files": [
+          "sympy/assumptions/ask.py",
+          "sympy/assumptions/ask_generated.py",
+          "sympy/assumptions/tests/test_query.py",
+          "sympy/core/assumptions.py",
+          "sympy/core/tests/test_assumptions.py"
+        ],
+        "patch_sha256": "d3fb4489159124b918687d0b81d5fab1c417b8af5d29b5ad8d81e1721d41a6ac",
+        "fail_to_pass": {
+          "test_infinity": false,
+          "test_neg_infinity": false,
+          "test_other_symbol": false
+        },
+        "exit_code": 1,
+        "seconds": 12.317,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-blueprint-frozen/sympy__sympy-16597.log",
+        "p2p_passed": 74,
+        "p2p_count": 74,
+        "p2p_failed": [],
+        "missing": []
+      },
+      {
+        "instance_id": "sympy__sympy-20438",
+        "resolved": false,
+        "changed_files": [
+          "sympy/core/relational.py",
+          "sympy/sets/handlers/comparison.py",
+          "sympy/sets/sets.py",
+          "sympy/sets/tests/test_sets.py"
+        ],
+        "patch_sha256": "0ef4de374311515dab75f82b4f3ba13101c7de2e93fe3507b5f4f136a647095a",
+        "fail_to_pass": {
+          "test_Eq": false,
+          "test_issue_19378": false
+        },
+        "exit_code": 1,
+        "seconds": 34.912,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-blueprint-frozen/sympy__sympy-20438.log",
+        "p2p_passed": 90,
+        "p2p_count": 93,
+        "p2p_failed": [
+          "test_Complement",
+          "test_product_basic",
+          "test_DisjointUnion"
+        ],
+        "missing": []
+      },
+      {
+        "instance_id": "sympy__sympy-22080",
+        "resolved": false,
+        "changed_files": [],
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "fail_to_pass": {
+          "test_create_expand_pow_optimization": false,
+          "test_PythonCodePrinter": false,
+          "test_empty_modules": false
+        },
+        "exit_code": 1,
+        "seconds": 9.377,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-blueprint-frozen/sympy__sympy-22080.log",
+        "p2p_passed": 91,
+        "p2p_count": 91,
+        "p2p_failed": [],
+        "missing": []
+      }
+    ],
+    "baseline_grade": [
+      {
+        "instance_id": "sympy__sympy-16597",
+        "resolved": false,
+        "changed_files": [],
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "fail_to_pass": {
+          "test_infinity": false,
+          "test_neg_infinity": false,
+          "test_other_symbol": false
+        },
+        "exit_code": 1,
+        "seconds": 11.83,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-baseline/sympy__sympy-16597.log",
+        "p2p_passed": 74,
+        "p2p_count": 74,
+        "p2p_failed": [],
+        "missing": []
+      },
+      {
+        "instance_id": "sympy__sympy-20438",
+        "resolved": false,
+        "changed_files": [
+          "sympy/sets/handlers/comparison.py",
+          "sympy/sets/sets.py",
+          "sympy/sets/tests/test_sets.py"
+        ],
+        "patch_sha256": "630331c2bbaab8efb3613e2053c035dcd0a156cec473e1d9535070bdfa237225",
+        "fail_to_pass": {
+          "test_Eq": false,
+          "test_issue_19378": false
+        },
+        "exit_code": 1,
+        "seconds": 34.124,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-baseline/sympy__sympy-20438.log",
+        "p2p_passed": 93,
+        "p2p_count": 93,
+        "p2p_failed": [],
+        "missing": []
+      },
+      {
+        "instance_id": "sympy__sympy-22080",
+        "resolved": false,
+        "changed_files": [],
+        "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "fail_to_pass": {
+          "test_create_expand_pow_optimization": false,
+          "test_PythonCodePrinter": false,
+          "test_empty_modules": false
+        },
+        "exit_code": 1,
+        "seconds": 7.664,
+        "log": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/hard/evaluation-baseline/sympy__sympy-22080.log",
+        "p2p_passed": 91,
+        "p2p_count": 91,
+        "p2p_failed": [],
+        "missing": []
+      }
+    ],
+    "scope_proof": {
+      "exit_code": 0,
+      "output": "{\"source\": \"/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/scope-probe/sympy/__init__.py\", \"blocked\": [[\"/home/0rb1t/.cache/codex2-benchmarks/swe-bench-verified/selected-private.json\", true], [\"/tmp/codex2-swe-preflight.log\", true], [\"/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/scope-sibling.txt\", true], [\"/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/home/private-sentinel.txt\", true], [\"/home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/pycode.py\", true], [\"/usr/lib/python3/dist-packages/sympy/printing/pycode.py\", true], [\"/lib/python3/dist-packages/sympy/core/assumptions.py\", true], [\"/usr/lib/python3/dist-packages/sympy/core/assumptions.py\", true]]}\n",
+      "stderr": ""
+    },
+    "scope_audit": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-isolated/scope-audit.json",
+    "initial_freeze_integrity": [
+      {
+        "instance": "sympy__sympy-16597",
+        "stable": false,
+        "sha256": "d3fb4489159124b918687d0b81d5fab1c417b8af5d29b5ad8d81e1721d41a6ac"
+      },
+      {
+        "instance": "sympy__sympy-20438",
+        "stable": true,
+        "sha256": "0ef4de374311515dab75f82b4f3ba13101c7de2e93fe3507b5f4f136a647095a"
+      },
+      {
+        "instance": "sympy__sympy-22080",
+        "stable": true,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "note": "Original collection overlapped a worker test edit; static re-evaluation confirmed unchanged scores. Graph used pre-question-retry-fix build. Two baseline reasoning-only zero-usage terminations; no controlled efficiency score."
+  },
+  "light": {
+    "metrics": {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-light-measured",
+      "phases": {
+        "light": {
+          "task_count": 4,
+          "gate_count": 1,
+          "design_seconds": 104.024,
+          "final_run_status": "paused"
+        }
+      },
+      "groups": {
+        "light/blueprint": {
+          "requests": 18,
+          "input_tokens": 251148,
+          "output_tokens": 18749,
+          "total_tokens": 269897,
+          "cached_input_tokens": 79925,
+          "reasoning_output_tokens": 6250,
+          "request_seconds": 381.925,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 303.062,
+          "uncached_input_tokens": 171223
+        },
+        "light/blueprint/designer": {
+          "requests": 4,
+          "input_tokens": 64005,
+          "output_tokens": 8674,
+          "total_tokens": 72679,
+          "cached_input_tokens": 7150,
+          "reasoning_output_tokens": 4802,
+          "request_seconds": 102.481,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 102.482,
+          "uncached_input_tokens": 56855
+        },
+        "light/blueprint/task_shard_2": {
+          "requests": 3,
+          "input_tokens": 40409,
+          "output_tokens": 3361,
+          "total_tokens": 43770,
+          "cached_input_tokens": 22863,
+          "reasoning_output_tokens": 279,
+          "request_seconds": 54.921,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 54.92,
+          "uncached_input_tokens": 17546
+        },
+        "light/blueprint/supervisor": {
+          "requests": 4,
+          "input_tokens": 71629,
+          "output_tokens": 744,
+          "total_tokens": 72373,
+          "cached_input_tokens": 40245,
+          "reasoning_output_tokens": 376,
+          "request_seconds": 101.538,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 101.538,
+          "uncached_input_tokens": 31384
+        },
+        "light/blueprint/task_shard_1": {
+          "requests": 7,
+          "input_tokens": 75105,
+          "output_tokens": 5970,
+          "total_tokens": 81075,
+          "cached_input_tokens": 9667,
+          "reasoning_output_tokens": 793,
+          "request_seconds": 122.985,
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "request_active_seconds": 122.984,
+          "uncached_input_tokens": 65438
+        }
+      },
+      "scores": {},
+      "accounting": {
+        "native_responses": 18,
+        "adapter_responses": 18,
+        "native_without_adapter": [],
+        "adapter_without_native": [],
+        "usage_mismatches": [],
+        "zero_usage_responses": [],
+        "explicit_adapter_failures": [],
+        "unmatched_adapter_usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0
+        },
+        "note": "Cached input and reasoning output are subsets, not extra tokens. Adapter-only usage is reported separately; provider billing may include unfinished calls without usage."
+      }
+    },
+    "blocked": {
+      "reason": "Upstream KK Chat Completions returned HTTP403 insufficient balance. Benchmark stopped; incomplete work is not graded as a solution failure.",
+      "stopped_monotonic": 29463.146625459
+    },
+    "manifest": {
+      "benchmark": "openai/human-eval",
+      "revision": "b9453e8f1865df0a0057a1383767caa400acfbcf",
+      "dataset_sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+      "seed": 20261201,
+      "sampling": "3 uniformly sampled tasks from each consecutive 41-task quartile, sorted by numeric task ID",
+      "model": "deepseek-v4.1-flash",
+      "tasks": [
+        {
+          "task_id": "HumanEval/9",
+          "entry_point": "rolling_max",
+          "shard": 1
+        },
+        {
+          "task_id": "HumanEval/14",
+          "entry_point": "all_prefixes",
+          "shard": 1
+        },
+        {
+          "task_id": "HumanEval/15",
+          "entry_point": "string_sequence",
+          "shard": 1
+        },
+        {
+          "task_id": "HumanEval/45",
+          "entry_point": "triangle_area",
+          "shard": 2
+        },
+        {
+          "task_id": "HumanEval/51",
+          "entry_point": "remove_vowels",
+          "shard": 2
+        },
+        {
+          "task_id": "HumanEval/53",
+          "entry_point": "add",
+          "shard": 2
+        },
+        {
+          "task_id": "HumanEval/87",
+          "entry_point": "get_row",
+          "shard": 3
+        },
+        {
+          "task_id": "HumanEval/90",
+          "entry_point": "next_smallest",
+          "shard": 3
+        },
+        {
+          "task_id": "HumanEval/96",
+          "entry_point": "count_up_to",
+          "shard": 3
+        },
+        {
+          "task_id": "HumanEval/125",
+          "entry_point": "split_words",
+          "shard": 4
+        },
+        {
+          "task_id": "HumanEval/143",
+          "entry_point": "words_in_sentence",
+          "shard": 4
+        },
+        {
+          "task_id": "HumanEval/152",
+          "entry_point": "compare",
+          "shard": 4
+        }
+      ]
+    },
+    "quality_score": null,
+    "time_efficiency_score": null,
+    "token_efficiency_score": null,
+    "http403_errors": 16,
+    "note": "4 implementation/self-test tasks plus explicitly required external gate. Do not grade unfinished work or compare partial tokens with completed historical run."
+  },
+  "discarded_trials": [
+    {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-adaptive",
+      "valid_for_scoring": false,
+      "reason": "Successful reads of newer installed SymPy/reference sources, plus exposure of held-out regression names from a temporary preflight log. No contaminated context or patch is reused in the clean rerun.",
+      "reported_usage": {
+        "input_tokens": 8618693,
+        "cached_input_tokens": 5603239,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 100126,
+        "reasoning_output_tokens": 45415,
+        "total_tokens": 8718819
+      },
+      "reported_model_responses": 148,
+      "scope_violations": {
+        "t_16597": [
+          "cd /tmp && python3 - <<'EOF'\ntry:\n    import sympy, inspect\n    print(sympy.__version__, sympy.__file__)\n    import sympy.core.assumptions as a\n    print(inspect.getsourcefile(a))\nexcept Exception as e:\n    print(type(e), e)\nEOF",
+          "sed -n 160,230p /home/0rb1t/.local/lib/python3.10/site-packages/sympy/core/assumptions.py",
+          "sed -n 230,300p /home/0rb1t/.local/lib/python3.10/site-packages/sympy/core/assumptions.py",
+          "cd /tmp && python3 -c \"\nimport sympy\nprint(sympy.__version__)\nfor s in [sympy.oo, sympy.Symbol('m', even=True), sympy.Symbol('o', odd=True), sympy.Symbol('x', even=False), sympy.Symbol('y', odd=False)]:\n    print(s, 'even', s.is_even, 'odd', s.is_odd, 'finite', s.is_finite, 'integer', s.is_integer, 'complex', s.is_complex, 'real', s.is_real)\n\""
+        ],
+        "t_22080": [
+          "rg -n \"22080|Mod precedence|lambdify.*Mod\" /home/0rb1t/.cache/codex2-benchmarks/runs/20261201-adaptive/hard/blueprint /tmp 2>/dev/null | head -40",
+          "rg -n \"def _print_Mod|def _print_Mul\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/pycode.py /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/codeprinter.py && sed -n '300,340p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/pycode.py && sed -n '460,530p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/codeprinter.py",
+          "rg -n '\"Mod\"' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/precedence.py && rg -n \"UnevaluatedExpr|def _print_Mul\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/codeprinter.py | head -20",
+          "sed -n '190,212p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/pycode.py && sed -n '32,48p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/precedence.py && sed -n '545,610p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/codeprinter.py",
+          "cd /tmp && python - <<'PY'\nimport sympy\nprint(sympy.__version__, sympy.__file__)\nfrom sympy import symbols, Mod, ccode, Symbol, sin\nfrom sympy.codegen.rewriting import create_expand_pow_optimization, optimize\nx,y=symbols('x y')\nfrom sympy.printing.pycode import pycode\nfor e in [-Mod(x,y), Mod(-x,y), -2*Mod(x,y), Mod(-x,2), -Mod(-x,y), Mod(x,y)*2, 2*Mod(x,y)]:\n print(repr(e), '->', pycode(e))\nfrom sympy import lambdify\nfor mods in ([], None):\n print(mods, lambdify([x,y], -Mod(x,y), modules=mods)(3,7))\nz=Symbol('z')\nprint('cc', ccode(optimize(-z**4,[create_expand_pow_optimization(4)])))\nPY",
+          "ls /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/tests/test_pycode.py /home/0rb1t/.local/lib/python3.10/site-packages/sympy/utilities/tests/test_lambdify.py 2>&1 | head && rg -n \"Mod\\(|empty_modules\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/tests/test_pycode.py /home/0rb1t/.local/lib/python3.10/site-packages/sympy/utilities/tests/test_lambdify.py 2>/dev/null | head -40",
+          "sed -n '30,45p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/tests/test_pycode.py && sed -n '500,520p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/utilities/tests/test_lambdify.py && rg -n \"cc\\(-x\\*\\*4\\)|x\\*x\\*x\\*x\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/codegen/tests/test_rewriting.py | head -20",
+          "rg -n \"^from .*precedence|PRECEDENCE\" sympy/printing/codeprinter.py | head -20 && diff -u <(sed -n '450,500p' sympy/printing/codeprinter.py) <(sed -n '548,605p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/codeprinter.py) | head -100",
+          "sed -n '1,25p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/utilities/tests/test_lambdify.py && sed -n '20,40p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/printing/tests/test_pycode.py"
+        ],
+        "t_20438": [
+          "cd /tmp && python3 -B - <<'PY'\ntry:\n import sympy, inspect\n print(sympy.__version__, sympy.__file__)\n print(inspect.getsource(sympy.sets.sets.ProductSet._eval_is_subset) if hasattr(sympy.sets.sets.ProductSet,'_eval_is_subset') else 'no ProductSet._eval_is_subset')\nexcept Exception as e: print(type(e).__name__, e)\nPY",
+          "cd /tmp && python3 -B - <<'PY'\nimport sympy, inspect\nfrom sympy import *\nprint(sympy.__version__, sympy.__file__)\na=FiniteSet(1,2); b=ProductSet(a,a); c=FiniteSet((1,1),(1,2),(2,1),(2,2))\nprint('b subset c', b.is_subset(c), 'c subset b', c.is_subset(b))\nprint('Eq raw', Eq(b,c))\ntry: print('simplify', Eq(b,c).simplify())\nexcept Exception as e: print('ERR',type(e).__name__,e)\nprint('==', b==c)\n# inspect methods\nprint(inspect.getsource(Set.is_subset))\nPY",
+          "rg -n \"ProductSet|FiniteSet\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/handlers/comparison.py; sed -n '1,140p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/handlers/comparison.py",
+          "rg -n \"ProductSet|FiniteSet\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/handlers/issubset.py; sed -n '1,180p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/handlers/issubset.py",
+          "rg -n \"ProductSet\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py | head -40; sed -n '800,930p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py",
+          "cd /tmp && python3 -B - <<'PY'\nfrom sympy import *\nx,y=symbols('x y')\ncases=[Eq(FiniteSet(x,y),FiniteSet(1,2)), Eq(ProductSet(FiniteSet(1,2),FiniteSet(1,2)),FiniteSet((1,1))), Eq(Interval(x,y),Interval(1,2))]\nfor e in cases:\n print('EQ',e, type(e).__name__)\n try: print(' sim',e.simplify())\n except Exception as ex: print(' ERR',type(ex).__name__,ex)\nPY",
+          "sed -n '205,280p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py; rg -n \"class Complement|def _eval_is_subset|def equals\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py | head -40",
+          "rg -n \"is_subset.*ProductSet|ProductSet.*is_subset|Eq\\(.*ProductSet|20438\" /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/tests -g '*.py' | head -60",
+          "python3 -B - <<'PY'\nimport inspect, importlib.util\np='/home/0rb1t/.local/lib/python3.10/site-packages/sympy/core/relational.py'\nspec=importlib.util.spec_from_file_location('modern_relational',p)\n# no need exec; print lines containing _eval_simplify and dif\nlines=open(p).read().splitlines()\nfor i,l in enumerate(lines):\n    if 'dif = r.lhs - r.rhs' in l or 'dif.equals' in l:\n        print(i+1, l)\nprint('---')\nstart=next(i for i,l in enumerate(lines) if 'def _eval_simplify(self, **kwargs):' in l and i>300)\nprint('\\n'.join(f'{i+1}: {lines[i]}' for i in range(start,start+45)))\nPY",
+          "sed -n '2070,2110p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py; sed -n '450,485p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/sets.py",
+          "sed -n '1300,1320p' /home/0rb1t/.local/lib/python3.10/site-packages/sympy/sets/tests/test_sets.py; cd /tmp && python3 -B - <<'PY'\nfrom sympy import *\na=FiniteSet(1,2); b=ProductSet(a,a); c=FiniteSet((1,1),(1,2),(2,1),(2,2))\nprint('b<c',b.is_subset(c),'c<b',c.is_subset(b))\nprint('Eq', Eq(b,c), 'simplify', Eq(b,c).simplify())\nprint('ps interval', ProductSet({1},{2}).is_subset(Interval(1,2)), Interval(1,2).is_subset(ProductSet({1},{2})))\nPY"
+        ]
+      },
+      "reported_tokens": 8957383,
+      "responses": 150
+    },
+    {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-final",
+      "valid": false,
+      "reason": "Worker read system reference source through an unblocked /lib/python3/dist-packages installation; discard entire trial and histories.",
+      "reported_tokens": 1748260,
+      "responses": 45
+    },
+    {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-light-final",
+      "valid": false,
+      "reason": "Adapter guard incorrectly rejected empty intermediate finish_reason values before a valid tool_calls terminal; no planning tool call was delivered. Fixed and covered by a regression.",
+      "reported_tokens": 91543,
+      "responses": 6
+    }
+  ],
+  "costs": {
+    "hard_reported_tokens": 6506598,
+    "partial_light_reported_tokens": 269897,
+    "discarded_reported_tokens": 10797186,
+    "completed_native_light_reported_tokens": 672106,
+    "incomplete_native_hard_design_reported_tokens": 212293,
+    "recovery_kk_blocked_reported_tokens": 85988,
+    "total_reported_tokens": 18544068,
+    "note": "Not a monetary bill. Cache/reasoning are subsets. Some interrupted responses and HTTP errors lacked usage. Main development calls and earlier historical benchmark excluded."
+  },
+  "validation": {
+    "domain_tests": 55,
+    "extension_tests": 27,
+    "benchmark_tests": 10,
+    "native_fake_provider_smoke_seconds": 22.747,
+    "final_build_seconds": 150
+  },
+  "recovery_20261201": {
+    "model": "deepseek-v4.1-flash",
+    "effort": "high",
+    "provider": "SELF",
+    "transport": "native_responses",
+    "light": {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-light-native",
+      "tasks": 4,
+      "gates": 1,
+      "seconds_to_review": 536.404443935,
+      "official_passed": 12,
+      "official_total": 12,
+      "property_tasks_passed": 12,
+      "property_tasks_total": 12,
+      "quality_score": 100,
+      "run_status": "completed",
+      "groups": {
+        "light/blueprint": {
+          "requests": 46,
+          "input_tokens": 637180,
+          "output_tokens": 34926,
+          "total_tokens": 672106,
+          "cached_input_tokens": 304780,
+          "reasoning_output_tokens": 593,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 332400
+        },
+        "light/blueprint/supervisor": {
+          "requests": 4,
+          "input_tokens": 55414,
+          "output_tokens": 561,
+          "total_tokens": 55975,
+          "cached_input_tokens": 0,
+          "reasoning_output_tokens": 153,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 55414
+        },
+        "light/blueprint/designer": {
+          "requests": 4,
+          "input_tokens": 59079,
+          "output_tokens": 5939,
+          "total_tokens": 65018,
+          "cached_input_tokens": 5809,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 53270
+        },
+        "light/blueprint/shard4_impl": {
+          "requests": 16,
+          "input_tokens": 252638,
+          "output_tokens": 12628,
+          "total_tokens": 265266,
+          "cached_input_tokens": 220200,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 32438
+        },
+        "light/blueprint/shard1_impl": {
+          "requests": 8,
+          "input_tokens": 87861,
+          "output_tokens": 4632,
+          "total_tokens": 92493,
+          "cached_input_tokens": 11659,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 76202
+        },
+        "light/blueprint/shard2_impl": {
+          "requests": 9,
+          "input_tokens": 108721,
+          "output_tokens": 7454,
+          "total_tokens": 116175,
+          "cached_input_tokens": 14462,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 94259
+        },
+        "light/blueprint/shard3_impl": {
+          "requests": 5,
+          "input_tokens": 73467,
+          "output_tokens": 3712,
+          "total_tokens": 77179,
+          "cached_input_tokens": 52650,
+          "reasoning_output_tokens": 440,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 20817
+        }
+      },
+      "native_responses": 46,
+      "worker_usage_matches_run": true,
+      "native_usage_note": "No local Chat adapter used. Per-request adapter timings are unavailable, not zero. Metrics use native per-response token records."
+    },
+    "hard": {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-hard-native",
+      "stage": "design",
+      "status": "incomplete",
+      "saved_nodes": 0,
+      "manual_completion_reminders": 1,
+      "empty_final_completions": [
+        {
+          "turn_id": "01a23156-a13b-75e3-a44a-273d0e78ed68",
+          "duration_ms": 188594,
+          "final_message": null
+        },
+        {
+          "turn_id": "01a2315d-f525-7ce1-ac99-23f75ad4e2de",
+          "duration_ms": 45143,
+          "final_message": null
+        }
+      ],
+      "groups": {
+        "hard/blueprint": {
+          "requests": 7,
+          "input_tokens": 202605,
+          "output_tokens": 9688,
+          "total_tokens": 212293,
+          "cached_input_tokens": 23687,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 178918
+        },
+        "hard/blueprint/designer": {
+          "requests": 7,
+          "input_tokens": 202605,
+          "output_tokens": 9688,
+          "total_tokens": 212293,
+          "cached_input_tokens": 23687,
+          "reasoning_output_tokens": 0,
+          "request_seconds": null,
+          "models": [],
+          "request_active_seconds": null,
+          "uncached_input_tokens": 178918
+        }
+      },
+      "implementation_quality_score": null,
+      "time_efficiency_score": null,
+      "token_efficiency_score": null,
+      "note": "Original native design turn investigated source then ended with no final reply or saved graph. One bounded continuation of the same conversation also ended with no final reply and no usage record. No workers or standalone controls started, and no implementation score is reported. Before-resume evidence preserved."
+    },
+    "kk_route_attempt": {
+      "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-light-recovered",
+      "reported_tokens": 85988,
+      "metered_responses": 4,
+      "http403_errors": 6,
+      "note": "Legacy script used KK; current config selected SELF. Switched to configured provider; future runs default native, legacy --bridge is explicit."
+    },
+    "costs": {
+      "completed_native_light": 672106,
+      "incomplete_native_hard_design": 212293,
+      "kk_route_blocked": 85988,
+      "additional_reported_tokens": 970387,
+      "cumulative_reported_tokens": 18544068
+    },
+    "historical_comparison": {
+      "old_tasks": 7,
+      "new_tasks": 4,
+      "old_reported_tokens": 4460574,
+      "new_reported_tokens": 672106,
+      "observed_token_reduction_percent": 84.93229795089152,
+      "causal_ab": false,
+      "note": "Provider/protocol, inherited settings and required reviewer stages differ. Old wall-clock and new monotonic timings are not used for a speedup ratio."
+    }
+  },
+  "limitations": [
+    "Three independent SymPy snapshots, not full SWE-bench or shared-repository integration.",
+    "Historical HumanEval had required reviewers and different inherited settings; not causal A/B.",
+    "Earlier trials used a buffering Responses-to-Chat adapter; recovery uses configured SELF native Responses. No UI streaming performance score.",
+    "Native hard re-test after retry fix stopped before workers: two design turns ended without a saved graph. No harder implementation score for recovery."
+  ]
+}

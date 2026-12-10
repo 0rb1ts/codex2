@@ -539,7 +539,7 @@ async fn server_output_budgets_follow_exec_wait_and_terminate_over_grpc() {
         ));
         assert_eq!(
             only_text(&first.content_items),
-            "Warning: truncated output (original token count: 10)\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
+            "Warning: truncated output (original token count: 10)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
         );
 
         let response = if execution_id == "failed" {
@@ -585,7 +585,7 @@ async fn server_output_budgets_follow_exec_wait_and_terminate_over_grpc() {
                 );
             };
             assert_eq!(diagnostic, &"0123456789".repeat(8));
-            "Warning: truncated output (original token count: 24)\nTotal output lines: 2\n\nScript error:\n…17 tokens truncated…67890123456789"
+            "Warning: truncated output (original token count: 24)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 2\n\nScript error:\n…17 tokens truncated…67890123456789"
         } else {
             assert_eq!(
                 last.outcome,
@@ -593,7 +593,7 @@ async fn server_output_budgets_follow_exec_wait_and_terminate_over_grpc() {
                     proto::ExecutionTerminated {}
                 ))
             );
-            "Warning: truncated output (original token count: 20)\nTotal output lines: 1\n\n01234567890123…13 tokens truncated…67890123456789"
+            "Warning: truncated output (original token count: 20)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n01234567890123…13 tokens truncated…67890123456789"
         };
         assert_eq!(last.cell_id, cell_id);
         assert_eq!(only_text(&last.content_items), expected_text);

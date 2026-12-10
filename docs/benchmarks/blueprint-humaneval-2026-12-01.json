@@ -1,0 +1,360 @@
+{
+  "benchmark": {
+    "benchmark": "openai/human-eval",
+    "revision": "b9453e8f1865df0a0057a1383767caa400acfbcf",
+    "dataset_sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+    "seed": 20261201,
+    "sampling": "3 uniformly sampled tasks from each consecutive 41-task quartile, sorted by numeric task ID",
+    "model": "deepseek-v4.1-flash",
+    "tasks": [
+      {
+        "task_id": "HumanEval/9",
+        "entry_point": "rolling_max",
+        "shard": 1
+      },
+      {
+        "task_id": "HumanEval/14",
+        "entry_point": "all_prefixes",
+        "shard": 1
+      },
+      {
+        "task_id": "HumanEval/15",
+        "entry_point": "string_sequence",
+        "shard": 1
+      },
+      {
+        "task_id": "HumanEval/45",
+        "entry_point": "triangle_area",
+        "shard": 2
+      },
+      {
+        "task_id": "HumanEval/51",
+        "entry_point": "remove_vowels",
+        "shard": 2
+      },
+      {
+        "task_id": "HumanEval/53",
+        "entry_point": "add",
+        "shard": 2
+      },
+      {
+        "task_id": "HumanEval/87",
+        "entry_point": "get_row",
+        "shard": 3
+      },
+      {
+        "task_id": "HumanEval/90",
+        "entry_point": "next_smallest",
+        "shard": 3
+      },
+      {
+        "task_id": "HumanEval/96",
+        "entry_point": "count_up_to",
+        "shard": 3
+      },
+      {
+        "task_id": "HumanEval/125",
+        "entry_point": "split_words",
+        "shard": 4
+      },
+      {
+        "task_id": "HumanEval/143",
+        "entry_point": "words_in_sentence",
+        "shard": 4
+      },
+      {
+        "task_id": "HumanEval/152",
+        "entry_point": "compare",
+        "shard": 4
+      }
+    ]
+  },
+  "worktree_head": "efc55a821e10c7953d57dee48b51177e2433cc5e",
+  "blueprint_id": "b_b0afdc8e36737f9e",
+  "designer_thread": "01a2304c-ccee-7c60-b2e2-70bf58e95862",
+  "supervisor_thread": "01a2304c-ce29-7ba1-a066-adc2a79c55eb",
+  "baseline_thread": "01a2306f-2342-7e60-acc1-efea3d265a92",
+  "runs": [
+    {
+      "id": "r_9d4214fd1118a69f",
+      "status": "cancelled",
+      "total_tokens": 410627,
+      "policy": {
+        "max_parallel": 2,
+        "max_attempts": 2,
+        "max_cycles": 2,
+        "token_budget": 400000
+      },
+      "cycle": 1
+    },
+    {
+      "id": "r_94334630a7306371",
+      "status": "completed",
+      "total_tokens": 3127130,
+      "policy": {
+        "max_parallel": 2,
+        "max_attempts": 4,
+        "max_cycles": 6,
+        "token_budget": 5000000
+      },
+      "cycle": 5
+    }
+  ],
+  "quality": {
+    "blueprint_passed": 12,
+    "baseline_passed": 11,
+    "total": 12,
+    "blueprint_property_passed": 12,
+    "baseline_property_passed": 11
+  },
+  "seconds": {
+    "blueprint_to_external_review_wall": 2122.881,
+    "blueprint_design_monotonic": 127.17,
+    "baseline_turn_monotonic": 322.728,
+    "blueprint_reported_model_seconds_sum": 2095.0139994621277,
+    "baseline_turn_wall": 298,
+    "baseline_reported_model_seconds_sum": 315.34799999999996
+  },
+  "tokens": {
+    "blueprint": {
+      "input_tokens": 4285979,
+      "cached_input_tokens": 2413123,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 174595,
+      "reasoning_output_tokens": 65437,
+      "total_tokens": 4460574
+    },
+    "baseline": {
+      "input_tokens": 701975,
+      "cached_input_tokens": 393950,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 47088,
+      "reasoning_output_tokens": 26337,
+      "total_tokens": 749063
+    },
+    "by_role": {
+      "worker": {
+        "input_tokens": 3384957,
+        "cached_input_tokens": 1904226,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 152800,
+        "reasoning_output_tokens": 54501,
+        "total_tokens": 3537757
+      },
+      "baseline": {
+        "input_tokens": 701975,
+        "cached_input_tokens": 393950,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 47088,
+        "reasoning_output_tokens": 26337,
+        "total_tokens": 749063
+      },
+      "supervisor": {
+        "input_tokens": 704229,
+        "cached_input_tokens": 397267,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7213,
+        "reasoning_output_tokens": 3322,
+        "total_tokens": 711442
+      },
+      "designer": {
+        "input_tokens": 196793,
+        "cached_input_tokens": 111630,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 14582,
+        "reasoning_output_tokens": 7614,
+        "total_tokens": 211375
+      }
+    },
+    "runtime_worker_sum": 3537757
+  },
+  "requests": {
+    "worker": 99,
+    "baseline": 16,
+    "supervisor": 15,
+    "designer": 6
+  },
+  "scores": {
+    "blueprint_functional": 100,
+    "baseline_functional": 91.66666666666667,
+    "blueprint_efficiency_by_observed_wall_time_relative_to_baseline": 15.313666149487847,
+    "blueprint_token_efficiency_relative_to_baseline": 18.319607215655125,
+    "blueprint_efficiency_by_summed_request_time_relative_to_baseline": 16.420701727450144
+  },
+  "nodes": [
+    {
+      "id": "a_8d0e1b9b30bf8e72",
+      "node_id": "impl_shard_1",
+      "thread_id": "01a2304f-0991-73c0-b2d8-58675490706e",
+      "status": "done",
+      "started_at": 1796106815,
+      "completed_at": 1796106900,
+      "tokens": 102626
+    },
+    {
+      "id": "a_af4b7906ccb008ee",
+      "node_id": "impl_shard_2",
+      "thread_id": "01a2304f-09f7-7751-8524-9f61c910c46a",
+      "status": "done",
+      "started_at": 1796106815,
+      "completed_at": 1796106919,
+      "tokens": 129407
+    },
+    {
+      "id": "a_a23ed20a1e059939",
+      "node_id": "impl_shard_3",
+      "thread_id": "01a23050-53b0-7011-a7f0-414266dcd245",
+      "status": "superseded",
+      "started_at": 1796106900,
+      "completed_at": 1796107026,
+      "tokens": 96856
+    },
+    {
+      "id": "a_b7aaaaae63c4a891",
+      "node_id": "impl_shard_4",
+      "thread_id": "01a23050-9dfc-7480-8b05-80dea4e71a20",
+      "status": "superseded",
+      "started_at": 1796106919,
+      "completed_at": 1796107026,
+      "tokens": 81738
+    },
+    {
+      "id": "a_aca399ddbeefa136",
+      "node_id": "impl_shard_1",
+      "thread_id": "01a23054-0cc0-7550-a86b-4d8a561fd148",
+      "status": "done",
+      "started_at": 1796107144,
+      "completed_at": 1796107203,
+      "tokens": 76327
+    },
+    {
+      "id": "a_b4783ba8ae70431d",
+      "node_id": "impl_shard_2",
+      "thread_id": "01a23054-0d1f-74a0-8164-f3d4bbb37d8c",
+      "status": "done",
+      "started_at": 1796107144,
+      "completed_at": 1796107216,
+      "tokens": 106097
+    },
+    {
+      "id": "a_8b8088992223130e",
+      "node_id": "impl_shard_3",
+      "thread_id": "01a23054-f358-7a71-a2e0-dd9301bf61ac",
+      "status": "done",
+      "started_at": 1796107203,
+      "completed_at": 1796107289,
+      "tokens": 142215
+    },
+    {
+      "id": "a_92b74ff396aecf76",
+      "node_id": "impl_shard_4",
+      "thread_id": "01a23055-261c-7431-b9d4-182e51c9bbc4",
+      "status": "done",
+      "started_at": 1796107216,
+      "completed_at": 1796107289,
+      "tokens": 111907
+    },
+    {
+      "id": "a_a6958e6573edb962",
+      "node_id": "review_left",
+      "thread_id": "01a23056-4546-79d0-b59c-4432cd605d00",
+      "status": "superseded",
+      "started_at": 1796107289,
+      "completed_at": 1796107559,
+      "tokens": 592406
+    },
+    {
+      "id": "a_8cb78b4437099320",
+      "node_id": "review_right",
+      "thread_id": "01a23056-45a4-70f2-a975-054838ce2219",
+      "status": "superseded",
+      "started_at": 1796107290,
+      "completed_at": 1796107559,
+      "tokens": 523118
+    },
+    {
+      "id": "a_90f1388f948b6c5a",
+      "node_id": "review_left",
+      "thread_id": "01a23062-8c2f-7582-9ed9-5c05197a028b",
+      "status": "superseded",
+      "started_at": 1796108094,
+      "completed_at": 1796108391,
+      "tokens": 0
+    },
+    {
+      "id": "a_889584e85652928b",
+      "node_id": "review_right",
+      "thread_id": "01a23062-8cd9-7370-ae74-abb64bc4158d",
+      "status": "superseded",
+      "started_at": 1796108094,
+      "completed_at": 1796108391,
+      "tokens": 0
+    },
+    {
+      "id": "a_9711ecc7eb4c81a7",
+      "node_id": "review_left",
+      "thread_id": "01a23067-f059-7650-8f95-f68f9c0f29d9",
+      "status": "done",
+      "started_at": 1796108447,
+      "completed_at": 1796108535,
+      "tokens": 143737
+    },
+    {
+      "id": "a_959b3bf18db17698",
+      "node_id": "review_right",
+      "thread_id": "01a23067-f0c3-7682-aae8-b1202c12cfa9",
+      "status": "done",
+      "started_at": 1796108447,
+      "completed_at": 1796108544,
+      "tokens": 262869
+    },
+    {
+      "id": "a_8cf06c927ee41d67",
+      "node_id": "final_audit",
+      "thread_id": "01a23069-6b68-7b31-9fb7-a47d4508d0d3",
+      "status": "done",
+      "started_at": 1796108544,
+      "completed_at": 1796108790,
+      "tokens": 1168454
+    }
+  ],
+  "usage_crosscheck": {
+    "native_usage_records_without_bridge_record": [],
+    "bridge_records_without_native_usage": [],
+    "models_in_bridge_records": [
+      "deepseek-v4.1-flash"
+    ],
+    "worker_usage_matches_runtime_sum": true
+  },
+  "ui": {
+    "errors": [],
+    "frames": 378,
+    "p95FrameGapMs": 16.799999999999955,
+    "maxFrameGapMs": 100.00000000000006,
+    "longTaskCount": 3,
+    "longTaskMaxMs": 105,
+    "horizontalOverflow": false
+  },
+  "preflight": {
+    "reported_usage": {
+      "input_tokens": 72893,
+      "cached_input_tokens": 42433,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 923,
+      "reasoning_output_tokens": 156,
+      "total_tokens": 73816
+    },
+    "reported_requests": 4,
+    "excluded_from_measured_comparison": true,
+    "minimal_health_probes_without_complete_usage": "not estimated; not a billing total"
+  },
+  "measurement_type": "Single-run agentic functional comparison on a 12-task stratified HumanEval sample; not an official full HumanEval pass@1 result",
+  "timing_diagnostics": {
+    "wall_clock_reconstructed_active_unions": {
+      "blueprint": 1249.42999958992,
+      "baseline": 296.6710000038147
+    },
+    "used_for_scoring": false,
+    "reason": "Wall-clock turn durations and monotonic durations differ; merging intervals reconstructed from wall-clock completion timestamps can create artificial overlap even in the serial baseline."
+  }
+}

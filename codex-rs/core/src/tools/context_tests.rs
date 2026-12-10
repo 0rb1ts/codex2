@@ -467,8 +467,8 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
         .collect::<String>();
 
     for (policy, marker) in [
-        (TruncationPolicy::Bytes(200), "chars truncated"),
-        (TruncationPolicy::Tokens(50), "tokens truncated"),
+        (TruncationPolicy::Bytes(300), "chars truncated"),
+        (TruncationPolicy::Tokens(75), "tokens truncated"),
     ] {
         let response = ExecCommandToolOutput {
             event_call_id: "call-42".to_string(),
@@ -552,5 +552,23 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         .expect("exec output should serialize as text");
     assert!(text.contains("Original token count: 42000"));
     assert!(text.contains("Warning: truncated output (original token count: 42000)"));
+    assert_eq!(
+        text.matches(codex_utils_output_truncation::TRUNCATED_OUTPUT_HINT)
+            .count(),
+        1
+    );
     assert_eq!(text.matches(&marker).count(), 1);
+
+    let collection_only = CapturedStream {
+        text: "remaining output".to_string(),
+        omitted_bytes: 123_456,
+    }
+    .render(Some(TruncationPolicy::Bytes(10_000)), None);
+    assert_eq!(collection_only.matches(&marker).count(), 1);
+    assert_eq!(
+        collection_only
+            .matches(codex_utils_output_truncation::TRUNCATED_OUTPUT_HINT)
+            .count(),
+        1
+    );
 }

@@ -1,4 +1,12 @@
 const embeddedAgent = window.parent !== window && new URLSearchParams(location.search).get("pane") === "agent";
+const embeddedHistoryOnly = embeddedAgent && new URLSearchParams(location.search).get("readonly") === "1";
+const managedWorkerPane = embeddedAgent && new URLSearchParams(location.search).get("managed") === "1";
+const HIDDEN_PROJECTS_KEY = "codex.web.hiddenProjects";
+const COLLAPSED_PROJECTS_KEY = "codex.web.collapsedProjects";
+const pageParameters = new URLSearchParams(location.search);
+const threadBindings = new Map();
+const managedWorkflowThreads = new Set();
+const transientThreads = new Set();
 const embeddedThreadId = window.parent !== window && ["question", "agent"].includes(new URLSearchParams(location.search).get("pane"))
   ? new URLSearchParams(location.search).get("thread") : null;
 const embeddedPaneToken = new URLSearchParams(location.search).get("view");
@@ -10,10 +18,11 @@ const TURN_HYDRATION_PAGE_SIZE = 100;
 const MATH_FORMAT_INSTRUCTIONS = "For mathematical expressions in answers, use $...$ for inline math and $$...$$ for display math with valid LaTeX. Do not use backticks or code fences to format mathematics. Keep actual code in code fences and code identifiers in backticks. This is a presentation preference, not a request to add mathematics to non-mathematical answers.";
 if (embeddedThreadId) document.body.classList.add("embedded-question", "sidebar-collapsed");
 if (embeddedAgent) document.body.classList.add("embedded-agent");
+if (embeddedHistoryOnly) document.body.classList.add("history-only");
 
 function readCollapsedProjects() {
   try {
-    const saved = JSON.parse(localStorage.getItem("codex.web.collapsedProjects") || "[]");
+    const saved = JSON.parse(localStorage.getItem(COLLAPSED_PROJECTS_KEY) || "[]");
     return new Set(Array.isArray(saved) ? saved : []);
   } catch {
     return new Set();
@@ -22,7 +31,7 @@ function readCollapsedProjects() {
 
 function readHiddenProjects() {
   try {
-    const saved = JSON.parse(localStorage.getItem("codex.web.hiddenProjects") || "[]");
+    const saved = JSON.parse(localStorage.getItem(HIDDEN_PROJECTS_KEY) || "[]");
     return new Set((Array.isArray(saved) ? saved : []).filter((path) => typeof path === "string" && path.trim()).map(normalizeProjectPath));
   } catch {
     return new Set();
@@ -302,7 +311,8 @@ function setTurnHydrationStatus(threadId, turnId, status, error = "") {
 
 function replaceHydratedTurn(threadId, turnId, items) {
   if (threadId !== state.activeThread?.thread?.id) return;
-  const runtime = runtimeFor(threadId);
+  const runtime = state.runtimes.get(threadId);
+  if (!runtime?.turns.has(turnId)) return;
   const metadata = runtime.turns.get(turnId) || {};
   const hydrated = hydrateTurnItems([{
     id: turnId,
@@ -342,19 +352,27 @@ function replaceHydratedTurn(threadId, turnId, items) {
   if (!$("#inspector").hidden) renderInspector();
 }
 
-async function fetchTurnItems(threadId, turnId) {
+function isCurrentTurnHydration(task) {
+  return task.threadId === state.activeThread?.thread?.id
+    && task.requestId === state.threadOpenRequestId
+    && task.runtime === state.runtimes.get(task.threadId)
+    && Boolean(workPlaceholder(task.threadId, task.turnId));
+}
+
+async function fetchTurnItems(task) {
   const items = [];
   let cursor = null;
   const seen = new Set();
   do {
-    if (threadId !== state.activeThread?.thread?.id) throw new Error("Turn hydration superseded by session navigation");
+    if (!isCurrentTurnHydration(task)) return null;
     const response = await api("thread/items/list", {
-      threadId,
-      turnId,
+      threadId: task.threadId,
+      turnId: task.turnId,
       limit: TURN_HYDRATION_PAGE_SIZE,
       sortDirection: "asc",
       ...(cursor ? { cursor } : {}),
     });
+    if (!isCurrentTurnHydration(task)) return null;
     items.push(...(response.data || []).map((entry) => entry.item));
     const nextCursor = response.nextCursor || null;
     if (nextCursor && seen.has(nextCursor)) throw new Error("App-server returned a repeated item cursor");
@@ -368,21 +386,16 @@ function pumpTurnHydrationQueue() {
   state.turnHydrationQueue.sort((left, right) => right.priority - left.priority || left.sequence - right.sequence);
   while (state.turnHydrationActive < TURN_HYDRATION_CONCURRENCY && state.turnHydrationQueue.length) {
     const task = state.turnHydrationQueue.shift();
-    const runtime = state.runtimes.get(task.threadId);
-    if (!runtime || task.threadId !== state.activeThread?.thread?.id || !workPlaceholder(task.threadId, task.turnId)) {
-      if (runtime?.turnHydration.get(task.turnId) === "queued") runtime.turnHydration.set(task.turnId, "idle");
-      continue;
-    }
+    if (!isCurrentTurnHydration(task)) continue;
     state.turnHydrationActive += 1;
     setTurnHydrationStatus(task.threadId, task.turnId, "loading");
     renderConversation(true);
-    fetchTurnItems(task.threadId, task.turnId)
+    fetchTurnItems(task)
       .then((items) => {
-        if (task.threadId === state.activeThread?.thread?.id) replaceHydratedTurn(task.threadId, task.turnId, items);
-        else runtime.turnHydration.delete(task.turnId);
+        if (items && isCurrentTurnHydration(task)) replaceHydratedTurn(task.threadId, task.turnId, items);
       })
       .catch((error) => {
-        if (task.threadId === state.activeThread?.thread?.id) {
+        if (isCurrentTurnHydration(task)) {
           setTurnHydrationStatus(task.threadId, task.turnId, "failed", error.message);
           renderConversation(true);
           console.warn(`Could not load activity for ${task.turnId}`, error);
@@ -402,12 +415,12 @@ function requestTurnHydration(turnId, priority = 50) {
   const status = runtime.turnHydration.get(turnId);
   if (status === "failed" && priority < 100) return;
   if (["queued", "loading", "full"].includes(status)) {
-    const queued = state.turnHydrationQueue.find((task) => task.threadId === threadId && task.turnId === turnId);
+    const queued = state.turnHydrationQueue.find((task) => task.threadId === threadId && task.turnId === turnId && isCurrentTurnHydration(task));
     if (queued) queued.priority = Math.max(queued.priority, priority);
     return;
   }
   runtime.turnHydration.set(turnId, "queued");
-  state.turnHydrationQueue.push({ threadId, turnId, priority, sequence: state.turnHydrationSequence++ });
+  state.turnHydrationQueue.push({ threadId, turnId, runtime, requestId: state.threadOpenRequestId, priority, sequence: state.turnHydrationSequence++ });
   pumpTurnHydrationQueue();
 }
 
@@ -418,10 +431,11 @@ function hydrateLoadedTurnDetails(priority = 70) {
 
 function prefetchRecentTurnDetails(turns) {
   const threadId = state.activeThread?.thread?.id;
+  const requestId = state.threadOpenRequestId;
   const recent = [...turns].reverse().filter((turn) => turn.itemsView === "summary").slice(0, 3).map((turn) => turn.id);
   const schedule = window.requestIdleCallback || ((callback) => window.setTimeout(callback, 80));
   schedule(() => {
-    if (threadId === state.activeThread?.thread?.id) recent.forEach((turnId, index) => requestTurnHydration(turnId, 20 - index));
+    if (threadId === state.activeThread?.thread?.id && requestId === state.threadOpenRequestId) recent.forEach((turnId, index) => requestTurnHydration(turnId, 20 - index));
   });
 }
 
@@ -473,7 +487,7 @@ class JsonRpc {
       const entry = this.pending.get(message.id);
       if (!entry) return;
       this.pending.delete(message.id);
-      if (message.error) entry.reject(new Error(message.error.message || `${entry.method} failed`));
+      if (message.error) entry.reject(Object.assign(new Error(message.error.message || `${entry.method} failed`), { code: message.error.code, data: message.error.data }));
       else entry.resolve(message.result);
       return;
     }
@@ -543,9 +557,42 @@ function toggleWorkView() {
 function toast(message, kind = "info") {
   const node = document.createElement("div");
   node.className = `toast ${kind}`;
-  node.textContent = message;
-  $("#toast-root").append(node);
-  window.setTimeout(() => node.remove(), 4200);
+  node.setAttribute("role", kind === "error" ? "alert" : "status");
+  node.innerHTML = `<span class="toast-message"></span><div class="toast-actions"><button type="button" class="icon-button" data-toast-copy title="Copy message" aria-label="Copy message">${icon("copy")}</button><button type="button" class="icon-button" data-toast-close title="Dismiss notification" aria-label="Dismiss notification">${icon("close")}</button></div>`;
+  const text = String(message);
+  node.querySelector(".toast-message").textContent = text;
+  node.querySelector("[data-toast-copy]").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      button.title = "Copied";
+      button.setAttribute("aria-label", "Copied");
+    } catch {
+      button.title = "Could not copy. Select the message and copy it manually.";
+      button.setAttribute("aria-label", button.title);
+    }
+  });
+  node.querySelector("[data-toast-close]").addEventListener("click", () => node.remove());
+  const modal = [...document.querySelectorAll("dialog:modal")].at(-1);
+  let root = modal ? modal.querySelector(":scope > .toast-root") : $("#toast-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.className = "toast-root";
+    root.setAttribute("aria-live", "polite");
+    modal.append(root);
+    modal.addEventListener("close", () => {
+      $("#toast-root").append(...root.children);
+      root.remove();
+    }, { once: true });
+  }
+  root.append(node);
+  if (kind !== "error") window.setTimeout(() => node.remove(), 4200);
+}
+
+function isMissingThread(error) {
+  return [-32600, -32602].includes(error.code)
+    && /\bthread\b.*\b(?:not loaded|not found|does not exist)\b|\bunknown thread\b|\bno rollout found for thread\b/i.test(error.message);
 }
 
 function api(method, params) {
@@ -603,9 +650,128 @@ async function connect() {
   await loadBranchLinks();
   if (embeddedThreadId && !state.activeThread) await openThread(embeddedThreadId);
   await Promise.allSettled([loadModels(), refreshThreads(), loadAccount()]);
-  if (!embeddedThreadId) recoverLoadedForks().catch(error => toast(error.message, "error"));
+  if (!embeddedThreadId) {
+    recoverLoadedForks().catch(error => toast(error.message, "error"));
+    const previousThread = sessionStorage.getItem("codex.web.normalThread");
+    if (!state.activeThread && previousThread) await openThread(previousThread);
+  }
 }
 
+class TemporaryQuestion {
+  constructor() { this.ticket = 0; this.entries = new Map(); this.turns = new Map(); }
+
+  async release(threadId, turnId) {
+    if (!threadId) return;
+    if (turnId) { try { await api("turn/interrupt", { threadId, turnId }); } catch {} }
+    try { await api("thread/unsubscribe", { threadId }); } catch {}
+  }
+
+  close() {
+    this.ticket += 1;
+    void this.release(this.threadId, this.running ? this.turnId : null);
+    this.view?.destroy();
+    this.root?.remove();
+    this.root = null;
+    this.view = null;
+    this.threadId = null;
+    this.turnId = null;
+    this.running = false;
+    this.entries.clear();
+    this.turns.clear();
+  }
+
+  async open(source, question = "") {
+    this.close();
+    const ticket = this.ticket;
+    this.sourceId = source.id;
+    this.root = document.createElement("section");
+    this.root.className = "btw-panel";
+    this.root.setAttribute("role", "region");
+    this.root.setAttribute("aria-label", "Temporary question");
+    this.root.innerHTML = `<header><div><span class="eyebrow">/BTW</span><h2>Temporary question</h2></div><button type="button" class="quiet-button" data-btw-close aria-label="Close temporary question">${icon("close")}</button></header><p class="btw-explanation">Uses a snapshot of this conversation. Messages are not saved in session history or sent to the original task. Closing discards this question.</p><div class="btw-transcript conversation"></div><button type="button" class="follow-latest" data-btw-follow hidden><span>Back to bottom</span></button><div class="btw-status" role="status">Preparing temporary context…</div><form><textarea rows="2" aria-label="Temporary question message" placeholder="Ask about this task without changing it…"></textarea><button type="submit" class="quiet-button" disabled>Ask</button></form>`;
+    document.body.append(this.root);
+    const area = this.root.querySelector(".btw-transcript");
+    this.view = new CodexTranscript.View(area, this.root.querySelector("[data-btw-follow]"));
+    this.root.querySelector("[data-btw-close]").onclick = () => this.close();
+    this.root.querySelector("[data-btw-follow]").onclick = () => this.view?.pin();
+    this.root.querySelector("form").onsubmit = event => { event.preventDefault(); void this.submit(); };
+    const input = this.root.querySelector("textarea");
+    input.value = question;
+    input.addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void this.submit(); } });
+    try {
+      const created = await api("thread/fork", {
+        threadId: source.id, ephemeral: true, excludeTurns: true, threadSource: "web_btw", sandbox: "read-only", approvalPolicy: "never",
+        config: { "thread_unload_delay_secs": 1, "features.multi_agent": false, "features.multi_agent_v2": false },
+        developerInstructions: "Answer only the temporary side question using the inherited conversation snapshot. The original task continues separately. Do not repeat or continue its work, edit files, perform external writes, manage workflows, or report outcomes for the source task. This conversation is temporary and must not store user preferences or task memory.",
+      });
+      transientThreads.add(created.thread.id);
+      while (transientThreads.size > 256) transientThreads.delete(transientThreads.values().next().value);
+      if (ticket !== this.ticket) { void this.release(created.thread.id); return; }
+      this.threadId = created.thread.id;
+      this.view.reset(this.threadId);
+      this.root.querySelector("button[type=submit]").disabled = false;
+      this.root.querySelector(".btw-status").textContent = "Temporary · original task unchanged";
+      input.focus();
+      if (question.trim()) await this.submit();
+    } catch (error) {
+      if (ticket === this.ticket && this.root) this.root.querySelector(".btw-status").textContent = error.message;
+    }
+  }
+
+  async submit() {
+    if (!this.root || !this.threadId || this.running) return;
+    const input = this.root.querySelector("textarea");
+    const text = input.value.trim();
+    if (!text) return;
+    const ticket = this.ticket, threadId = this.threadId;
+    this.running = true;
+    this.root.querySelector("button[type=submit]").disabled = true;
+    this.root.querySelector(".btw-status").textContent = "Thinking…";
+    try {
+      const response = await api("turn/start", { threadId, input: [{ type: "text", text }], clientUserMessageId: crypto.randomUUID() });
+      if (ticket !== this.ticket) { void this.release(threadId, response.turn?.id); return; }
+      this.turnId = response.turn?.id || this.turnId;
+      if (input.value.trim() === text) input.value = "";
+    } catch (error) {
+      if (ticket !== this.ticket || !this.root) return;
+      this.running = false;
+      this.root.querySelector(".btw-status").textContent = error.message;
+      this.root.querySelector("button[type=submit]").disabled = false;
+    }
+  }
+
+  notification(method, params) {
+    if (!this.threadId || params.threadId !== this.threadId) return false;
+    if (method === "turn/started") {
+      this.turnId = params.turn.id;
+      this.turns.set(params.turn.id, { ...params.turn, startedAt: Date.now() });
+    }
+    if (method === "item/started" || method === "item/completed") this.entries.set(params.item.id, { item: params.item, turnId: params.turnId });
+    if (method === "item/agentMessage/delta") {
+      const entry = this.entries.get(params.itemId) || { item: { id: params.itemId, type: "agentMessage", text: "" }, turnId: params.turnId };
+      entry.item.text = (entry.item.text || "") + params.delta;
+      entry.revision = (entry.revision || 0) + 1;
+      this.entries.set(params.itemId, entry);
+    }
+    if (method === "item/commandExecution/outputDelta") {
+      const entry = this.entries.get(params.itemId);
+      if (entry) { entry.item.aggregatedOutput = (entry.item.aggregatedOutput || "") + params.delta; entry.revision = (entry.revision || 0) + 1; }
+    }
+    if (method === "turn/completed") {
+      this.running = false;
+      this.turns.set(params.turn.id, params.turn);
+      for (const item of params.turn.items || []) this.entries.set(item.id, { item, turnId: params.turn.id });
+      this.root.querySelector(".btw-status").textContent = params.turn.error?.message || "Temporary · close to discard";
+      this.root.querySelector("button[type=submit]").disabled = false;
+    }
+    if (method === "error") this.root.querySelector(".btw-status").textContent = params.error?.message || "The temporary request failed.";
+    this.view.render([...this.entries.values()], { threadId: this.threadId, turns: this.turns, running: this.running });
+    return true;
+  }
+}
+
+const temporaryQuestion = new TemporaryQuestion();
+window.addEventListener("pagehide", () => temporaryQuestion.close());
 const questionPane = { ticket: 0, threadId: null, rootId: null, tabsByRoot: new Map(), closedByRoot: new Map(), drafts: new Map(), argument: "", token: null, configured: false };
 const graphView = new CodexGraph.Controller({ api, openAgent: threadId => agentsView.openAgent(threadId), onDefaultChange: syncGlobalSettings });
 const agentsView = new CodexAgents.Controller({
@@ -740,12 +906,13 @@ function beginQuestionPane() {
   return ticket;
 }
 
-function mountQuestionThread(threadId, ticket, argument = "") {
+function mountQuestionThread(threadId, ticket, argument = "", autoSend = false) {
   if (questionPane.ticket !== ticket || questionPane.rootId !== state.activeThread?.thread?.id) return;
   rememberQuestionDraft();
   registerQuestionTab(threadId);
   questionPane.threadId = threadId;
   questionPane.argument = argument;
+  questionPane.autoSend = autoSend;
   questionPane.token = crypto.randomUUID();
   questionPane.configured = false;
   $("#question-frame").src = `/?pane=question&thread=${encodeURIComponent(threadId)}&view=${questionPane.token}`;
@@ -774,6 +941,10 @@ function closeQuestionTab(threadId) {
   mountQuestionThread(next, beginQuestionPane());
 }
 
+function sideForkParams(threadId) {
+  return { threadId, excludeTurns: true, deferGoalContinuation: true, sandbox: "read-only", approvalPolicy: "on-request", developerInstructions: "This is an independent side question about the inherited conversation snapshot. The original task continues separately; new updates from it are not included automatically. Answer the user's question, do not continue or repeat the original task, control workflow runs, or report results for the source worker. Read-only investigation is allowed; do not edit files or perform external writes unless the user explicitly authorizes that action in this side conversation." };
+}
+
 async function openQuestionBranch(source, entry, argument = "", operation = {}) {
   if (embeddedThreadId) {
     postToParent({ type: "codex:ask", source, entry, argument });
@@ -781,7 +952,7 @@ async function openQuestionBranch(source, entry, argument = "", operation = {}) 
   }
   const ticket = beginQuestionPane();
   try {
-    const created = operation.created || await api("thread/fork", { threadId: source.id, lastTurnId: entry.turnId, excludeTurns: true, deferGoalContinuation: true });
+    const created = operation.created || await api("thread/fork", entry ? { threadId: source.id, lastTurnId: entry.turnId, excludeTurns: true, deferGoalContinuation: true } : sideForkParams(source.id));
     operation.created = created;
     upsertThread(created.thread);
     if (!state.branches[created.thread.id]) await saveBranchLink(created.thread.id, source.id, entry, "question");
@@ -789,14 +960,14 @@ async function openQuestionBranch(source, entry, argument = "", operation = {}) 
     registerQuestionTab(created.thread.id, rootId);
     if (questionPane.rootId === rootId) renderQuestionTabs();
     try {
-      const name = `Question: ${recordText(entry).replace(/\s+/g, " ").slice(0, 80) || "Selected record"}`;
+      const name = `Question: ${(entry ? recordText(entry) : argument).replace(/\s+/g, " ").slice(0, 80) || "Current task"}`;
       await api("thread/name/set", { threadId: created.thread.id, name });
       const thread = state.threads.find(item => item.id === created.thread.id);
       if (thread) thread.name = name;
       renderQuestionTabs();
     } catch (error) { toast(`Question branch created; naming failed: ${error.message}`, "error"); }
     renderBranchBar();
-    mountQuestionThread(created.thread.id, ticket, argument);
+    mountQuestionThread(created.thread.id, ticket, argument, !entry && Boolean(argument));
     refreshThreads();
   } catch (error) {
     if (questionPane.ticket !== ticket) return;
@@ -874,6 +1045,7 @@ window.addEventListener("message", async event => {
     renderImageAttachments();
     resizeComposer();
     $("#composer-input").focus();
+    if (message.autoSend && message.argument) await sendTurn(message.argument);
     return;
   }
   if (event.source !== $("#question-frame").contentWindow || !questionPane.threadId || message.paneToken !== questionPane.token) return;
@@ -883,8 +1055,9 @@ window.addEventListener("message", async event => {
     $("#question-pane-title").textContent = message.name || "";
     if (!questionPane.configured) {
       questionPane.configured = true;
-      event.source.postMessage({ type: "codex:configure", paneToken: questionPane.token, threadId: questionPane.threadId, draft: questionPane.drafts.get(questionPane.threadId), argument: questionPane.argument }, location.origin);
+      event.source.postMessage({ type: "codex:configure", paneToken: questionPane.token, threadId: questionPane.threadId, draft: questionPane.drafts.get(questionPane.threadId), argument: questionPane.argument, autoSend: questionPane.autoSend }, location.origin);
       questionPane.argument = "";
+      questionPane.autoSend = false;
     }
   } else if (message.type === "codex:open-main") {
     if (message.draft) saveSessionDraft(message.threadId, message.draft);
@@ -1400,27 +1573,44 @@ function historyAction(operation, entry = null, argument = "") {
   }
   const quote = recordText(entry);
   const draft = recordText(state.items.find(row => row.turnId === entry.turnId && row.item.type === "userMessage"));
-  const ticket = state.threadOpenRequestId;
+  let ticket = state.threadOpenRequestId;
+  let reverted = false;
   showDialog(`<div class="dialog-heading"><h2>Rewind to this turn</h2></div><form id="history-form">
     ${entry ? `<blockquote class="history-quote">${esc(quote.slice(0, 4000))}</blockquote>` : ""}
     <p class="history-scope">This turn and all later turns will be removed from this session. The selected prompt will return to the composer. Workspace files will not be reverted.</p>
     <div class="dialog-error" id="history-error" role="alert"></div><div class="dialog-actions"><button type="button" class="quiet-button" data-close-dialog>Cancel</button><button class="approval-primary" type="submit">Rewind</button></div></form>`, async form => {
     const button = form.querySelector('[type="submit"]');
     if (state.historyBusy.has(sourceId)) return;
-    if (runtime.running || runtime.sending || runtime.inflight) { $("#history-error").textContent = "Stop the current turn first."; return; }
+    const currentRuntime = state.runtimes.get(sourceId);
+    if (currentRuntime?.running || currentRuntime?.sending || currentRuntime?.inflight) { $("#history-error").textContent = "Stop the current turn first."; return; }
     state.historyBusy.add(sourceId);
     button.disabled = true;
     button.textContent = "Working...";
     renderHeader();
     try {
-      await api("thread/revert", { threadId: sourceId, beforeTurnId: entry.turnId });
-      state.runtimes.delete(sourceId);
+      if (!reverted) {
+        await api("thread/revert", { threadId: sourceId, beforeTurnId: entry.turnId });
+        reverted = true;
+        state.runtimes.delete(sourceId);
+        if (state.activeThread?.thread?.id === sourceId && state.threadOpenRequestId === ticket) {
+          const boundary = state.items.findIndex(row => row.turnId === entry.turnId);
+          if (boundary >= 0) state.items = state.items.slice(0, boundary);
+          state.diff = "";
+          renderConversation(true);
+          renderInspector();
+        }
+      }
       // A completed background request must not navigate away from a newer selection.
       if (state.activeThread?.thread?.id === sourceId && state.threadOpenRequestId === ticket) {
-        await openThread(sourceId);
         if (state.activeThread?.thread?.id === sourceId && !$("#composer-input").value) {
           $("#composer-input").value = draft;
           resizeComposer();
+        }
+        const opening = openThread(sourceId);
+        ticket = state.threadOpenRequestId;
+        const opened = await opening;
+        if (!opened && state.activeThread?.thread?.id === sourceId && state.threadOpenRequestId === ticket) {
+          throw new Error("History was rewound, but the conversation could not be reloaded. Retry loading to synchronize the display.");
         }
       } else toast("History rewound");
       await refreshThreads();
@@ -1430,7 +1620,7 @@ function historyAction(operation, entry = null, argument = "") {
     } finally {
       state.historyBusy.delete(sourceId);
       button.disabled = false;
-      button.textContent = "Rewind";
+      button.textContent = reverted ? "Retry loading" : "Rewind";
       renderHeader();
     }
   });
@@ -1637,7 +1827,9 @@ async function refreshThreads() {
     const registered = await readRegisteredThreads({ archived, searchTerm: search }, listed);
     if (queryVersion !== state.threadsQueryVersion) return;
     for (const thread of listed) agentsView.observeThread(thread);
-    state.threads = uniqueThreads([...listed, ...registered]).filter(thread => !CodexAgents.isAgent(thread));
+    const ordinary = await ordinaryThreads(uniqueThreads([...listed, ...registered]), false);
+    if (queryVersion !== state.threadsQueryVersion) return;
+    state.threads = ordinary.filter(thread => !CodexAgents.isAgent(thread));
     state.threadsNextCursor = response?.nextCursor || null;
     state.threadsLoadingMore = false;
     renderThreads();
@@ -1667,7 +1859,9 @@ async function loadMoreThreads() {
     if (queryVersion !== state.threadsQueryVersion || cursor !== state.threadsNextCursor) return;
     const rows = response?.data || [];
     for (const thread of rows) agentsView.observeThread(thread);
-    state.threads = uniqueThreads([...state.threads, ...rows]).filter(thread => !CodexAgents.isAgent(thread));
+    const ordinary = await ordinaryThreads(rows, false);
+    if (queryVersion !== state.threadsQueryVersion) return;
+    state.threads = uniqueThreads([...state.threads, ...ordinary]).filter(thread => !CodexAgents.isAgent(thread));
     state.threadsNextCursor = response?.nextCursor || null;
     renderWorkspaceRecents();
   } catch (error) {
@@ -1692,11 +1886,40 @@ async function readVisibleThreadPage(params, queryVersion) {
     const rows = params.searchTerm
       ? (response?.data || []).map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }))
       : response?.data || [];
-    data.push(...rows);
+    const ordinary = await ordinaryThreads(rows);
+    if (queryVersion !== state.threadsQueryVersion) return null;
+    data.push(...ordinary);
     cursor = response?.nextCursor || null;
-    if (!cursor || seen.has(cursor) || rows.some((thread) => !isProjectHidden(thread.cwd))) break;
+    if (!cursor || seen.has(cursor) || ordinary.some((thread) => !isProjectHidden(thread.cwd))) break;
   }
   return { data, nextCursor: cursor };
+}
+
+function isWorkbenchThread(thread) {
+  const source = thread?.threadSource || thread?.source?.custom;
+  if (typeof source === "string" && (source === "workflow_worker" || source.startsWith("codex_design_"))) return true;
+  if (thread?.originator === "codex-design") return true;
+  const cwd = String(thread?.cwd || thread?.environments?.[0]?.cwd || "");
+  return /(^|\/)\.codex2?\/design(\/|$)/.test(cwd);
+}
+
+async function ordinaryThreads(rows, refresh = true) {
+  if (!rows.length) return [];
+  for (let offset = 0; offset < rows.length; offset += 1000) {
+    const threadIds = [...new Set(rows.slice(offset, offset + 1000).map(thread => thread.id))].filter(id => refresh || !threadBindings.has(id));
+    if (!threadIds.length) continue;
+    const response = await api("workflow", { request: { action: "bindings", thread_ids: threadIds } });
+    if (!Array.isArray(response.result?.bindings)) throw new Error("Cannot verify session modes. Update the shared backend before listing sessions.");
+    for (const id of threadIds) threadBindings.set(id, null);
+    for (const binding of response.result.bindings) threadBindings.set(binding.thread_id, binding);
+  }
+  const ordinary = rows.filter(thread => {
+    if (isWorkbenchThread(thread)) return false;
+    const binding = threadBindings.get(thread.id);
+    return !binding;
+  });
+  while (threadBindings.size > 1200) threadBindings.delete(threadBindings.keys().next().value);
+  return ordinary;
 }
 
 function uniqueThreads(threads) {
@@ -1722,6 +1945,8 @@ function renderThreads() {
   $("#archive-view-toggle").setAttribute("aria-label", state.archived ? "Show active projects" : "Show archived projects");
   list.setAttribute("aria-label", state.archived ? "Archived projects and sessions" : "Projects and sessions");
   const visible = state.threads.filter((thread) => {
+    const binding = threadBindings.get(thread.id);
+    if (binding) return false;
     if (CodexAgents.isAgent(thread)) return false;
     if (isProjectHidden(thread.cwd)) return false;
     const label = `${thread.name || ""} ${thread.searchSnippet || ""} ${thread.preview || ""} ${thread.cwd || ""}`.toLowerCase();
@@ -1810,7 +2035,7 @@ function setProjectHidden(path, hidden) {
   if (hidden) next.add(key);
   else next.delete(key);
   try {
-    localStorage.setItem("codex.web.hiddenProjects", JSON.stringify([...next]));
+    localStorage.setItem(HIDDEN_PROJECTS_KEY, JSON.stringify([...next]));
   } catch {
     toast("Could not save hidden projects in this browser", "error");
     return false;
@@ -1842,12 +2067,14 @@ async function restoreProject(path) {
   renderThreads();
   const queryVersion = state.threadsQueryVersion;
   try {
-    // A restored directory may be absent from the currently loaded history page.
     const params = { modelProviders: [], cwd: path, archived: state.archived, limit: 60, sortKey: "updated_at", sortDirection: "desc" };
-    const response = await api("thread/list", params);
-    const registered = await readRegisteredThreads(params, response?.data || []);
+    const rows = [];
+      const response = await api("thread/list", params);
+      const registered = await readRegisteredThreads(params, response?.data || []);
+      rows.push(...(response?.data || []), ...registered);
+    const visible = await ordinaryThreads(rows);
     if (queryVersion !== state.threadsQueryVersion) return;
-    state.threads = uniqueThreads([...state.threads, ...(response?.data || []), ...registered]);
+    state.threads = uniqueThreads([...state.threads, ...visible]);
     renderThreads();
     renderWorkspaceRecents();
   } catch (error) { toast(`Project restored; sessions could not be refreshed: ${error.message}`, "error"); }
@@ -1856,14 +2083,14 @@ async function restoreProject(path) {
 function toggleProject(key) {
   if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
   else state.collapsedProjects.add(key);
-  localStorage.setItem("codex.web.collapsedProjects", JSON.stringify([...state.collapsedProjects]));
+  localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify([...state.collapsedProjects]));
   renderThreads();
 }
 
 function expandProject(path) {
   const key = path ? normalizeProjectPath(path) : "__no_project__";
   if (!state.collapsedProjects.delete(key)) return;
-  localStorage.setItem("codex.web.collapsedProjects", JSON.stringify([...state.collapsedProjects]));
+  localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify([...state.collapsedProjects]));
 }
 
 function renderWorkspaceRecents() {
@@ -1881,7 +2108,7 @@ function renderModelOptions() {
     : state.newSessionModel;
   select.innerHTML = `<option value="">Default model</option>${state.models.filter((model) => !model.hidden).map((model) => `<option value="${esc(model.id)}">${esc(model.displayName || model.id)}</option>`).join("")}`;
   select.value = state.models.some((model) => model.id === current) ? current : "";
-  select.disabled = !state.models.length;
+  select.disabled = !state.models.length || Boolean(state.activeThread?.historyReadOnly) || Boolean(embeddedAgent && state.activeThread?.thread?.canAcceptDirectInput === false);
   renderEffortOptions();
 }
 
@@ -1897,7 +2124,7 @@ function renderEffortOptions() {
     return `<option value="${esc(value)}">${esc(value)}</option>`;
   }).join("")}`;
   select.value = efforts.some((item) => item.reasoningEffort === current) ? current : "";
-  select.disabled = !model || !efforts.length;
+  select.disabled = !model || !efforts.length || Boolean(state.activeThread?.historyReadOnly) || Boolean(embeddedAgent && state.activeThread?.thread?.canAcceptDirectInput === false);
 }
 
 function renderHeader() {
@@ -1910,10 +2137,11 @@ function renderHeader() {
   $("#thread-path").textContent = thread?.cwd || "Choose a project session or start a new one";
   $("#composer-directory").textContent = thread?.cwd || "";
   $("#approval-policy-label").textContent = permissionLabel(data);
-  $("#stop-turn").hidden = !state.running;
-  $("#stop-turn").disabled = !state.rpc || !state.turnId || Boolean(runtimeFor()?.stopping) || Boolean(data?.historyReadOnly);
+  $("#stop-turn").hidden = !state.running && !runtimeFor()?.workflowQueued;
+  $("#stop-turn").disabled = !state.rpc || !state.turnId && !runtimeFor()?.workflowQueued || Boolean(runtimeFor()?.stopping) || Boolean(data?.historyReadOnly);
   $("#send-turn").hidden = false;
   $("#send-turn").disabled = !state.rpc || Boolean(runtimeFor()?.inflight && !runtimeFor()?.running) || state.historyBusy.has(thread?.id);
+  if (runtimeFor()?.workflowQueued) $("#send-turn").disabled = true;
   $("#fork-thread").disabled = !thread || state.running || state.activeThreadArchived || state.historyBusy.has(thread?.id);
   $("#message-index-toggle").disabled = !thread;
   $("#send-turn").title = runtimeFor()?.running ? "Send follow-up" : "Send message";
@@ -1921,7 +2149,16 @@ function renderHeader() {
   const readOnlyAgent = embeddedAgent && (thread?.canAcceptDirectInput === false || data?.historyReadOnly);
   document.body.classList.toggle("agent-read-only", Boolean(readOnlyAgent));
   $("#agent-input-note").hidden = !embeddedAgent;
-  $("#agent-input-note").textContent = data?.historyReadOnly ? "Saved history. Reconnect this agent to check for live updates." : readOnlyAgent ? "This agent receives tasks from its parent. You can inspect its work and stop the current turn." : "Messages here go directly to this agent.";
+  $("#agent-input-note").textContent = embeddedHistoryOnly ? "Read-only saved conversation. Refresh the viewer to fetch updates." : data?.historyReadOnly ? "Saved history. Reconnect this agent to check for live updates." : readOnlyAgent ? "This agent receives tasks from its parent. You can inspect its work and stop the current turn." : "Messages here go directly to this agent.";
+  const workflowMode = $("#workflow-message-mode");
+  workflowMode.hidden = !managedWorkerPane || !data?.workflowBinding;
+  workflowMode.disabled = !state.rpc || Boolean(runtimeFor()?.running || runtimeFor()?.workflowQueued);
+  if (managedWorkerPane && data?.workflowBinding) {
+    if (runtimeFor()?.running) workflowMode.value = data.workflowBinding.conversation?.mode === "question" ? "question" : "continue";
+    $("#agent-input-note").textContent = runtimeFor()?.running ? "Messages join this task and are saved. /btw opens a temporary question." : "Messages are saved with this node. Discuss result preserves accepted work; Continue work rechecks affected dependants. /btw is temporary.";
+    $("#composer-input").placeholder = runtimeFor()?.running ? "Add instructions or ask this worker…" : workflowMode.value === "continue" ? "Describe the additional work…" : "Ask this worker about its task or results…";
+    workflowMode.querySelector('[value="continue"]').disabled = !data.workflowBinding.current;
+  }
   if (readOnlyAgent) {
     $("#composer-input").disabled = true;
     $("#send-turn").disabled = true;
@@ -1975,6 +2212,23 @@ function closeMobileSidebar() {
 }
 
 function handleNotification(method, params) {
+  if (temporaryQuestion.notification(method, params)) return;
+  if (params.thread?.ephemeral && params.thread.threadSource === "web_btw") { transientThreads.add(params.thread.id); return; }
+  if (transientThreads.has(params.threadId)) { if (method === "thread/closed") transientThreads.delete(params.threadId); return; }
+  if (method === "workflow/updated") return;
+  if (managedWorkerPane && params.threadId === embeddedThreadId && ["turn/started", "turn/completed"].includes(method)) {
+    if (method === "turn/completed") $("#workflow-message-mode").value = "question";
+    void refreshWorkflowConversation();
+  }
+  if (params.thread && isWorkbenchThread(params.thread)) {
+    managedWorkflowThreads.add(params.thread.id);
+    while (managedWorkflowThreads.size > 2048) managedWorkflowThreads.delete(managedWorkflowThreads.values().next().value);
+  }
+  const workflowThread = params.threadId || params.thread?.id;
+  if (managedWorkflowThreads.has(workflowThread) && workflowThread !== state.activeThread?.thread?.id && method !== "serverRequest/resolved") {
+    if (method === "thread/closed") managedWorkflowThreads.delete(workflowThread);
+    return;
+  }
   agentsView.observe(method, params);
   if (method === "thread/settings/updated") {
     const settings = params.threadSettings;
@@ -2073,12 +2327,14 @@ function handleNotification(method, params) {
   }
   if (params.item?.type === "userMessage") appendLiveUserMessageToIndex(threadId, params.turnId, params.item);
   if (method === "thread/started" && params.thread) {
-    upsertThread(params.thread);
+    ordinaryThreads([params.thread]).then(rows => { for (const thread of rows) upsertThread(thread); }).catch(error => console.warn("Session mode lookup failed", error));
   } else if (method === "thread/name/updated") {
+    refreshThreads();
     const thread = state.threads.find((item) => item.id === params.threadId);
     if (thread) thread.name = params.threadName || thread.name;
     if (state.activeThread?.thread?.id === params.threadId) state.activeThread.thread.name = params.threadName || state.activeThread.thread.name;
     renderHeader();
+    renderThreads();
     renderQuestionTabs();
   } else if (method === "thread/archived" || method === "thread/deleted") {
     if (questionTabs().includes(params.threadId)) closeQuestionTab(params.threadId);
@@ -2169,7 +2425,10 @@ function handleNotification(method, params) {
 
 function upsertThread(thread) {
   agentsView.observeThread(thread);
+  if (isWorkbenchThread(thread)) return;
   if (CodexAgents.isAgent(thread)) return;
+  const binding = threadBindings.get(thread.id);
+  if (binding) return;
   const index = state.threads.findIndex((item) => item.id === thread.id);
   if (index >= 0) state.threads[index] = { ...state.threads[index], ...thread };
   else state.threads.unshift(thread);
@@ -2227,7 +2486,13 @@ function renderApproval() {
   const root = $("#approval-layer");
   const request = state.approval;
   root.hidden = !request;
-  if (!request) { root.innerHTML = ""; return; }
+  if (!request) {
+    if (root.open) root.close();
+    root.approvalRequest = null;
+    root.replaceChildren();
+    return;
+  }
+  if (root.open && root.approvalRequest === request) return;
   const params = request.params || {};
   const command = params.command || params.cmd || params.reason || "";
   const isCommand = request.method === "item/commandExecution/requestApproval" || request.method === "execCommandApproval";
@@ -2240,7 +2505,10 @@ function renderApproval() {
     : isFile
       ? `<button class="quiet-button" data-approval="decline">Deny</button><button class="approval-primary" data-approval="accept">Apply changes</button>`
       : `<button class="quiet-button" data-approval="reject">Reject request</button>`;
-  root.innerHTML = `<div class="approval-backdrop"><section class="approval-card" role="dialog" aria-modal="true" aria-labelledby="approval-title"><div class="approval-icon">${icon("alert")}</div><div class="approval-copy"><span class="eyebrow">APPROVAL REQUIRED</span><h2 id="approval-title">${title}</h2><p>${esc(subtitle)}</p></div><div class="approval-detail">${params.cwd ? `<div class="approval-path"><span>DIRECTORY</span><code>${esc(params.cwd)}</code></div>` : ""}${detail}</div><div class="approval-actions">${buttons}</div></section></div>`;
+  root.innerHTML = `<div class="approval-backdrop"><section class="approval-card"><header class="approval-header"><div class="approval-icon">${icon("alert")}</div><div class="approval-copy"><span class="eyebrow">APPROVAL REQUIRED</span><h2 id="approval-title">${title}</h2><p>${esc(subtitle)}</p></div></header><div class="approval-detail" tabindex="0" role="region" aria-label="Approval details">${params.cwd ? `<div class="approval-path"><span>DIRECTORY</span><code>${esc(params.cwd)}</code></div>` : ""}${detail}</div><div class="approval-actions">${buttons}</div></section></div>`;
+  root.approvalRequest = request;
+  if (!root.open) root.showModal();
+  else root.querySelector(".approval-detail").focus({ preventScroll: true });
 }
 
 function resolveApproval(decision) {
@@ -2268,12 +2536,22 @@ function resolveApproval(decision) {
 }
 
 async function openThread(threadId, preservePosition = false) {
+  const requestId = ++state.threadOpenRequestId;
+  if (!embeddedThreadId) {
+    let response;
+    try { response = await api("workflow", { request: { action: "binding", thread_id: threadId } }); }
+    catch (error) { if (requestId === state.threadOpenRequestId) toast(error.message, "error"); return false; }
+    if (requestId !== state.threadOpenRequestId) return false;
+    if (response.result?.id) {
+      toast("The legacy Blueprint workspace has been retired. Its saved data remains intact. Use codex-design for new workflows.", "error");
+      return false;
+    }
+  }
   if (embeddedThreadId && threadId !== embeddedThreadId) {
     postToParent({ type: "codex:open-main", threadId, fork: state.forkOperation?.targetId === threadId });
     return true;
   }
   if (!embeddedThreadId && state.activeThread?.thread?.id !== threadId) closeQuestionPane();
-  const requestId = ++state.threadOpenRequestId;
   const previousThreadId = state.activeThread?.thread?.id;
   state.threadOpenTarget = threadId;
   const archived = state.archived;
@@ -2282,13 +2560,19 @@ async function openThread(threadId, preservePosition = false) {
   try {
     let response;
     try {
-      response = await api("thread/resume", {
-        threadId,
-        excludeTurns: true,
-        initialTurnsPage: { limit: 40, sortDirection: "desc", itemsView: "summary" },
-      });
+      if (embeddedHistoryOnly) {
+        const { thread } = await api("thread/read", { threadId, includeTurns: false });
+        response = { thread, model: thread?.model, reasoningEffort: thread?.reasoningEffort, historyReadOnly: true };
+      } else {
+        response = await api("thread/resume", {
+          threadId,
+          excludeTurns: true,
+          initialTurnsPage: { limit: 40, sortDirection: "desc", itemsView: "summary" },
+          ...(managedWorkerPane ? { config: { "features.multi_agent": false, "features.multi_agent_v2": false } } : {}),
+        });
+      }
     } catch (error) {
-      if (!embeddedAgent) throw error;
+      if (!embeddedAgent || embeddedHistoryOnly) throw error;
       const { thread } = await api("thread/read", { threadId, includeTurns: false });
       response = { thread, model: thread?.model, reasoningEffort: thread?.reasoningEffort, historyReadOnly: true };
     }
@@ -2311,7 +2595,13 @@ async function openThread(threadId, preservePosition = false) {
       turns = [...(pageResponse.data || [])].reverse();
       page = pageResponse;
     }
-    if (embeddedAgent && response.thread.canAcceptDirectInput == null) response.thread.canAcceptDirectInput = false;
+    if (managedWorkerPane) {
+      const binding = await api("workflow", { request: { action: "worker_binding", thread_id: threadId } });
+      if (requestId !== state.threadOpenRequestId) return false;
+      if (!binding.result?.binding) throw new Error("This worker has no managed execution binding. Its saved history remains available in read-only mode.");
+      response.workflowBinding = binding.result.binding;
+      response.thread.canAcceptDirectInput = !response.historyReadOnly;
+    } else if (embeddedAgent && response.thread.canAcceptDirectInput == null) response.thread.canAcceptDirectInput = false;
     agentsView.observeThread(response.thread);
     if (!embeddedAgent) agentsView.setRoot(response.thread);
     for (const turn of turns) for (const item of turn.items || []) agentsView.observeItem(item, threadId, true, turn.id);
@@ -2328,6 +2618,7 @@ async function openThread(threadId, preservePosition = false) {
     }
     state.activeThread = response;
     void refreshSavedTokenUsage(response.thread, requestId, usageAtResume);
+    if (!embeddedThreadId) sessionStorage.setItem("codex.web.normalThread", threadId);
     state.threadOpenTarget = null;
     if (previousThreadId && previousThreadId !== threadId) unsubscribeInactiveThread(previousThreadId);
     state.activeThreadArchived = archived;
@@ -2375,7 +2666,7 @@ async function openThread(threadId, preservePosition = false) {
   } catch (error) {
     if (requestId === state.threadOpenRequestId && state.threadOpenTarget === threadId) state.threadOpenTarget = null;
     toast(error.message, "error");
-    if (embeddedThreadId) postToParent({ type: "codex:pane-error", threadId, error: error.message });
+    if (embeddedThreadId) postToParent({ type: "codex:pane-error", threadId, error: error.message, errorCode: error.code });
     return false;
   }
 }
@@ -2471,6 +2762,7 @@ async function startThread(path, firstMessage = "") {
     saveSessionDraft(previousThreadId || "__new__", { text: $("#composer-input").value, images: state.pendingImages });
     state.activeThread = response;
     agentsView.setRoot(response.thread);
+    if (!embeddedThreadId) sessionStorage.setItem("codex.web.normalThread", response.thread.id);
     state.threadOpenTarget = null;
     if (previousThreadId && previousThreadId !== response.thread.id) unsubscribeInactiveThread(previousThreadId);
     state.questionContext = null;
@@ -2503,6 +2795,7 @@ async function startThread(path, firstMessage = "") {
       return;
     }
     if (firstMessage || state.pendingImages.length) await sendTurn(firstMessage);
+    return response.thread.id;
   } catch (error) {
     toast(error.message, "error");
   } finally {
@@ -2531,6 +2824,46 @@ function clearActiveThread() {
   renderInspector();
 }
 
+async function refreshWorkflowConversation() {
+  if (!managedWorkerPane || !state.activeThread) return;
+  const threadId = state.activeThread.thread.id, ticket = state.threadOpenRequestId;
+  try {
+    const response = await api("workflow", { request: { action: "worker_binding", thread_id: threadId } });
+    if (ticket !== state.threadOpenRequestId || state.activeThread?.thread.id !== threadId) return;
+    if (response.result?.binding) state.activeThread.workflowBinding = response.result.binding;
+    renderHeader();
+  } catch {}
+}
+
+async function sendWorkflowMessage(threadId, input, clientId, mode) {
+  const runtime = runtimeFor(threadId), binding = state.activeThread?.workflowBinding;
+  if (!binding) throw new Error("The worker execution binding is unavailable");
+  const ticket = state.threadOpenRequestId;
+  const result = (await api("workflow", { request: { action: "run_message", id: binding.run_id, node_id: binding.node_id, thread_id: threadId, input, mode, client_id: clientId } })).result;
+  if (!result) throw new Error("The backend did not return a message receipt");
+  let receipt = result;
+  runtime.workflowQueued = receipt;
+  runtime.detail = "Queued for this worker";
+  renderHeader();
+  try {
+    const deadline = Date.now() + 45000;
+    while (receipt.delivery === "queued") {
+      if (ticket !== state.threadOpenRequestId || state.activeThread?.thread.id !== threadId) throw new Error("Conversation changed; the queued message remains saved. Reopen this worker to check delivery.");
+      if (Date.now() >= deadline) throw new Error("The message remains queued. Check the worker status; retrying the same message will reuse its receipt.");
+      await new Promise(resolve => setTimeout(resolve, 250));
+      receipt = (await api("workflow", { request: { action: "run_message_read", id: binding.run_id, client_id: clientId } })).result;
+    }
+    if (receipt.delivery !== "accepted") throw new Error(receipt.error || "The worker did not accept the message");
+    void refreshWorkflowConversation();
+    return receipt;
+  } finally {
+    runtime.workflowQueued = null;
+    if (ticket === state.threadOpenRequestId) renderHeader();
+  }
+}
+
+$("#workflow-message-mode").addEventListener("change", () => renderHeader());
+
 async function sendTurn(text = $("#composer-input").value) {
   if (embeddedAgent && (state.activeThread?.thread?.canAcceptDirectInput === false || state.activeThread?.historyReadOnly)) return;
   if (state.historyBusy.has(state.activeThread?.thread?.id)) return;
@@ -2551,7 +2884,7 @@ async function sendTurn(text = $("#composer-input").value) {
   if (!isSteer && runtime.inflight) return;
   const images = [...state.pendingImages];
   const questionContext = state.questionContext?.pending && state.questionContext.threadId === threadId ? state.questionContext : null;
-  const clientUserMessageId = crypto.randomUUID();
+  let clientUserMessageId = crypto.randomUUID();
   const input = [];
   if (message || questionContext?.quote) input.push({ type: "text", text: questionContext?.quote ? `Regarding this record:\n\n${questionContext.quote}\n\nQuestion: ${message}` : message, textElements: [] });
   if (questionContext) {
@@ -2562,6 +2895,12 @@ async function sendTurn(text = $("#composer-input").value) {
     }
   }
   input.push(...images.map((image) => ({ type: "image", url: image.dataUrl, detail: "auto" })));
+  const workflowMode = runtime.running ? "auto" : $("#workflow-message-mode").value;
+  if (managedWorkerPane) {
+    const signature = JSON.stringify([input, workflowMode]);
+    if (runtime.workflowRetry?.signature === signature) clientUserMessageId = runtime.workflowRetry.clientId;
+    else runtime.workflowRetry = { signature, clientId: clientUserMessageId };
+  }
   const displayText = questionContext?.quote ? `Regarding selected record: ${message || "Question"}` : message || `${images.length} image attachment${images.length === 1 ? "" : "s"}`;
   const pending = { item: { type: "userMessage", id: clientUserMessageId, clientId: clientUserMessageId, content: input }, pending: true, turnId: expectedTurnId, displayText };
   if (isSteer) {
@@ -2584,7 +2923,10 @@ async function sendTurn(text = $("#composer-input").value) {
   renderConversation();
   transcript.pin();
   try {
-    const response = await api(expectedTurnId ? "turn/steer" : "turn/start", { threadId, input, clientUserMessageId, ...(expectedTurnId ? { expectedTurnId } : {}) });
+    const response = managedWorkerPane
+      ? await sendWorkflowMessage(threadId, input, clientUserMessageId, workflowMode)
+      : await api(expectedTurnId ? "turn/steer" : "turn/start", { threadId, input, clientUserMessageId, ...(expectedTurnId ? { expectedTurnId } : {}) });
+    if (managedWorkerPane) runtime.workflowRetry = null;
     const turnId = response?.turn?.id || response?.turnId || expectedTurnId;
     if (!isSteer) {
       pending.pending = false;
@@ -2646,13 +2988,17 @@ async function sendTurn(text = $("#composer-input").value) {
 async function stopTurn() {
   if (state.activeThread?.historyReadOnly) return;
   const threadId = state.activeThread?.thread?.id;
-  if (!threadId || !state.turnId) return;
+  if (!threadId || !state.turnId && !runtimeFor()?.workflowQueued) return;
   const runtime = runtimeFor(threadId);
   if (runtime.stopping) return;
   runtime.stopping = true;
   renderHeader();
   try {
-    await api("turn/interrupt", { threadId, turnId: runtime.turnId });
+    if (managedWorkerPane) {
+      const binding = (await api("workflow", { request: { action: "worker_binding", thread_id: threadId } })).result?.binding;
+      if (!binding) throw new Error("The worker binding is unavailable");
+      await api("workflow", { request: { action: "run_message_stop", id: binding.run_id, attempt_id: runtime.workflowQueued?.attempt_id || binding.attempt_id } });
+    } else await api("turn/interrupt", { threadId, turnId: runtime.turnId });
   } catch (error) {
     runtime.stopping = false;
     toast(error.message, "error");
@@ -2672,12 +3018,14 @@ async function setThreadModel(model, effort) {
     renderModelOptions();
     return;
   }
+  const threadId = state.activeThread.thread.id;
   try {
     await api("thread/settings/update", {
-      threadId: state.activeThread.thread.id,
+      threadId,
       model: model || null,
       ...(effort !== undefined ? { effort: effort || null } : {}),
     });
+    if (state.activeThread?.thread?.id !== threadId) return;
     state.activeThread.model = model || state.activeThread.thread.model;
     if (effort !== undefined) state.activeThread.reasoningEffort = effort || null;
     renderModelOptions();
@@ -2884,7 +3232,10 @@ async function runThreadAction(action) {
         const name = window.prompt("Session name", state.activeThread.thread.name || "");
         if (name === null) return;
         await api("thread/name/set", { threadId, name: name.trim() });
-        state.activeThread.thread.name = name.trim();
+        if (state.activeThread.thread.id === threadId) state.activeThread.thread.name = name.trim();
+        const listed = state.threads.find(thread => thread.id === threadId);
+        if (listed) listed.name = name.trim();
+        renderThreads();
         renderHeader();
         break;
       }
@@ -2902,13 +3253,13 @@ async function runThreadAction(action) {
         toast("Review started");
         break;
       case "archive":
-        await api("thread/archive", { threadId });
+        await applySessionAction("thread/archive", threadId);
         state.threads = state.threads.filter((item) => item.id !== threadId);
         clearActiveThread();
         renderThreads();
         break;
       case "unarchive":
-        await api("thread/unarchive", { threadId });
+        await applySessionAction("thread/unarchive", threadId);
         state.activeThreadArchived = false;
         state.threads = state.threads.filter((item) => item.id !== threadId);
         await refreshThreads();
@@ -2916,7 +3267,7 @@ async function runThreadAction(action) {
         break;
       case "delete":
         if (!window.confirm(`Permanently delete session "${state.activeThread.thread.name || state.activeThread.thread.preview || threadId}" and its local history? Subagent conversations in this session will also be deleted.`)) return;
-        await api("thread/delete", { threadId });
+        await applySessionAction("thread/delete", threadId);
         await forgetBranchLinks(threadId);
         state.threads = state.threads.filter((item) => item.id !== threadId);
         clearActiveThread();
@@ -2928,6 +3279,10 @@ async function runThreadAction(action) {
         break;
     }
   } catch (error) { toast(error.message, "error"); }
+}
+
+async function applySessionAction(method, threadId) {
+  return api(method, { threadId });
 }
 
 async function deleteProjectSessions(path, name) {
@@ -2951,7 +3306,8 @@ async function deleteProjectSessions(path, name) {
 
   const registered = await readRegisteredThreads({ cwd: projectPath, archived }, threads);
   threads.push(...registered.map(thread => ({ ...thread, archived })));
-  const unique = [...new Map(threads
+  const ordinary = await ordinaryThreads(threads);
+  const unique = [...new Map(ordinary
     .filter((thread) => thread?.id)
     .map((thread) => [thread.id, thread]))
     .values()];
@@ -2997,7 +3353,7 @@ async function deleteSelectedProjectThreads(threads, name) {
   const failures = [];
   for (const thread of threads) {
     try {
-      await api("thread/delete", { threadId: thread.id });
+      await applySessionAction("thread/delete", thread.id);
       await forgetBranchLinks(thread.id);
       deleted += 1;
       const deletedIds = new Set([thread.id]);
@@ -3403,6 +3759,8 @@ const slashCommands = [
   ["/copy", "Copy latest response", true],
   ["/fork", "Independent fork", true, "[name]"],
   ["/ask", "Question branch", true, "[question]"],
+  ["/btw", "Temporary question · not saved to session history", true, "[question]"],
+  ["/side", "Open a side conversation", true, "[question]"],
   ["/rewind", "Rewind last turn", true],
   ["/model", "Choose model", false, "[model]"],
   ["/effort", "Reasoning effort", false, "[effort]"],
@@ -3480,6 +3838,8 @@ async function runSlashCommand(raw) {
     case "/compact": await runThreadAction("compact"); break;
     case "/fork": historyAction("fork", null, argument); break;
     case "/ask": historyAction("ask", latestRecord() || latestRecord(true), argument); break;
+    case "/btw": await temporaryQuestion.open(state.activeThread.thread, argument); break;
+    case "/side": await openQuestionBranch(state.activeThread.thread, null, argument); break;
     case "/rewind": historyAction("rewind", latestRecord(true)); break;
     case "/rename":
       if (!argument) { await runThreadAction("rename"); break; }
@@ -3503,6 +3863,7 @@ async function submitCommand(raw) {
   const input = $("#composer-input"), sourceId = state.activeThread?.thread?.id;
   const ticket = state.threadOpenRequestId;
   input.value = "";
+  if (/^\/btw(?:\s|$)/i.test(raw.trim())) saveSessionDraft(sourceId, { text: "", images: state.pendingImages });
   resizeComposer();
   $("#slash-menu")?.remove();
   try { await runSlashCommand(raw); }
@@ -3741,14 +4102,19 @@ window.addEventListener("storage", (event) => {
     setWorkView(event.newValue === "true");
     return;
   }
-  if (event.key !== "codex.web.hiddenProjects" && event.key !== null) return;
-  state.hiddenProjects = readHiddenProjects();
+  const hiddenChanged = event.key === HIDDEN_PROJECTS_KEY || event.key === null;
+  const collapsedChanged = event.key === COLLAPSED_PROJECTS_KEY || event.key === null;
+  if (!hiddenChanged && !collapsedChanged) return;
+  if (hiddenChanged) state.hiddenProjects = readHiddenProjects();
+  if (collapsedChanged) state.collapsedProjects = readCollapsedProjects();
   renderThreads();
   renderWorkspaceRecents();
   renderHiddenProjects();
 });
 $("#thread-menu").addEventListener("click", openThreadActions);
 $("#approval-policy-button").addEventListener("click", openApprovalPolicyMenu);
+$("#approval-layer").addEventListener("cancel", event => event.preventDefault());
+$("#approval-layer").addEventListener("keydown", event => { if (event.key === "Escape") event.stopPropagation(); });
 document.addEventListener("visibilitychange", renderActivity);
 $("#stop-turn").addEventListener("click", stopTurn);
 $("#model-select").addEventListener("change", (event) => {
@@ -3873,7 +4239,8 @@ connect().catch((error) => {
   reconnect();
 });
 
-if (embeddedThreadId) window.addEventListener("pagehide", () => {
+window.addEventListener("pagehide", () => {
+  saveSessionDraft(state.activeThread?.thread?.id || "__new__", { text: $("#composer-input").value, images: state.pendingImages });
   state.disposing = true;
   clearTimeout(state.reconnectTimer);
   state.socket?.close();

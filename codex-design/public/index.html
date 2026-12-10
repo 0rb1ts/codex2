@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Codex Design</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/flow-view.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <aside class="library" aria-label="Workflow library">
+      <a class="brand" href="/"><span class="brand-symbol" data-icon="layers"></span><span>Codex Design<small>DESIGN · BUILD · RUN</small></span></a>
+      <div class="library-actions"><button id="new-workflow" class="primary"><span data-icon="plus"></span>New template</button><button id="import-workflow" title="Import template" aria-label="Import template"><span data-icon="import"></span></button></div>
+      <div class="section-label"><span>TEMPLATES</span><span id="workflow-count">0</span></div>
+      <nav id="workflow-list" aria-label="Templates"></nav>
+      <footer><div class="host-status"><span class="connection-dot"></span><span id="host-status">Local workspace</span><small>v0.5</small></div><div><button id="open-docs"><span data-icon="book"></span>Interfaces</button><button id="theme-toggle" aria-label="Toggle theme" title="Toggle theme"><span data-icon="moon"></span></button></div></footer>
+    </aside>
+    <div class="workspace">
+      <header class="workspace-header">
+        <button id="library-toggle" class="icon-button" aria-label="Toggle library" title="Toggle library"><span data-icon="panel"></span></button>
+        <div class="workspace-heading"><div class="heading-breadcrumb"><span class="eyebrow" id="mode-label">DESIGN WORKSPACE</span><span id="workflow-revision" class="revision-tag" hidden></span></div><h1 id="workflow-title">Build your workflow</h1><p id="project-label">A shared canvas for you and your design team.</p></div>
+        <div class="header-actions"><button id="test-run" hidden><span data-icon="play"></span><span>Test run</span></button><button id="export-workflow" disabled><span data-icon="export"></span><span>Export</span></button><a class="button primary" id="open-app" hidden target="_blank" rel="noopener"><span data-icon="play"></span>Open app</a><button id="agent-toggle" aria-expanded="true"><span data-icon="chat"></span><span>Team</span></button></div>
+      </header>
+      <div id="notice" role="alert" hidden><span></span><button aria-label="Dismiss error">×</button></div>
+      <nav class="workspace-tabs" aria-label="Workspace views"><button data-tab="requirements" aria-selected="true"><span data-icon="graph"></span>Canvas<span id="block-count" class="tab-count" hidden></span></button><button data-tab="source"><span data-icon="code"></span>Source</button><button data-tab="preview"><span data-icon="eye"></span>Preview</button><span class="workspace-tab-note">SHARED CANVAS · SOURCE · PREVIEW</span></nav>
+      <div class="workbench">
+        <main id="main-content">
+          <section id="empty-workspace" class="welcome"><span class="welcome-mark" data-icon="layers"></span><span class="eyebrow">A SHARED DESIGN SPACE</span><h2>Draw the intent.<br>Build it with your team.</h2><p>You and the Lead edit the same canvas. The Lead coordinates implementation, benchmark authoring and regression tuning while every run keeps its own frozen snapshot.</p><button id="welcome-create" class="primary"><span data-icon="plus"></span>Create template</button><div class="welcome-steps"><div><span>01</span><strong>Canvas</strong><p>Draw blocks and relationships together.</p></div><div><span>02</span><strong>Build</strong><p>Lead delegates, specialists implement and verify.</p></div><div><span>03</span><strong>Run</strong><p>Instances are pinned, inspectable and replayable.</p></div></div></section>
+          <section id="requirements-view" class="view" hidden>
+            <div class="view-toolbar"><div><strong>Shared blueprint canvas</strong><span>You and the Lead can edit this canvas. Changes are live; implementation is a separate step.</span></div><div><button id="add-block"><span data-icon="plus"></span>Add block</button><select id="canvas-node-kind" aria-label="New block type"></select><button id="connect-blocks"><span data-icon="link"></span>Connect</button><button id="group-blocks" type="button" title="Group selected blocks into a phase" disabled><span data-icon="layers"></span>Group</button><button id="arrange-graph" class="icon-button" aria-label="Arrange blocks" title="Arrange blocks"><span data-icon="grid"></span></button><span class="toolbar-separator"></span><button id="canvas-undo" class="icon-button" aria-label="Undo canvas change" title="Undo (Ctrl/Cmd+Z)" disabled><span data-icon="undo"></span></button><button id="canvas-redo" class="icon-button" aria-label="Redo canvas change" title="Redo (Ctrl/Cmd+Shift+Z)" disabled><span data-icon="redo"></span></button><button id="canvas-shortcuts" class="icon-button" aria-label="Canvas shortcuts" title="Canvas shortcuts (?)"><span data-icon="keyboard"></span></button><span class="toolbar-separator"></span><button id="zoom-out" class="icon-button" aria-label="Zoom out">−</button><output id="zoom-label">100%</output><button id="zoom-in" class="icon-button" aria-label="Zoom in">＋</button><button id="fit-graph" class="icon-button" aria-label="Fit graph" title="Fit graph"><span data-icon="fit"></span></button></div></div>
+            <div class="requirements-layout"><div id="graph-scroll" tabindex="0" role="region" aria-label="Shared requirement canvas" aria-describedby="canvas-status"><div id="graph-space"><div id="graph-world"><svg id="graph-edges" width="2400" height="1800" aria-hidden="true"></svg><div id="graph-blocks"></div></div></div><div id="graph-empty" class="graph-hint"><span data-icon="graph"></span><h3>Start with what this system should do.</h3><p>Add a block, give it a purpose, then ask the Lead to shape it.<br>The team will implement and verify the code after the design is clear.</p></div></div><aside id="block-inspector"><div class="inspector-empty">Select a block to edit its purpose, boundaries and acceptance criteria.</div></aside><div class="canvas-caption"><span><i></i> Unimplemented preset</span><span id="canvas-routing-warning" role="status" hidden></span><span id="canvas-status" role="status">Drag to pan · scroll to zoom</span></div></div>
+          </section>
+          <section id="source-view" class="view" hidden>
+            <div class="view-toolbar"><div><strong>Workflow source</strong><span id="file-status">Choose a file</span></div><div><button id="open-source-editor"><span data-icon="external"></span>Open in IDE</button><button id="copy-source">Copy</button><button id="reload-source">Reload</button><button id="save-source" class="primary">Save</button></div></div>
+            <div class="source-layout">
+              <nav id="file-list" aria-label="Source files"></nav>
+              <div class="source-main">
+                <div id="source-tabs" class="editor-tabs" role="tablist" aria-label="Open source files"></div>
+                <div class="source-editor-wrap">
+                  <pre id="source-highlight" class="code-highlight" aria-hidden="true"></pre>
+                  <textarea id="source-editor" spellcheck="false" aria-label="Source editor"></textarea>
+                </div>
+                <div class="source-footer"><span id="source-language"></span><span>Tab inserts two spaces · Ctrl/Cmd+S saves</span></div>
+              </div>
+            </div>
+          </section>
+          <section id="preview-view" class="view application-view" data-section="workflow" hidden><div class="view-toolbar"><div><strong>Application preview</strong><span>The fixed shell is host-owned. The team composes components and data inside it.</span></div><div><button id="preview-test-run" class="primary"><span data-icon="play"></span>Test run</button><button id="edit-ui">Edit UI configuration</button></div></div><div id="preview-runs" class="preview-runs" hidden></div><nav class="application-tabs" aria-label="Preview sections"><button data-app-section="overview" aria-pressed="false">Overview</button><button data-app-section="workflow" aria-pressed="true">Workflow</button><button data-app-section="results" aria-pressed="false">Results</button><button data-app-section="activity" aria-pressed="false">Activity</button><span>PREVIEW · NO EXECUTION</span></nav><div id="preview-flow"></div><div id="preview-panels" class="application-panels" data-section="workflow"></div></section>
+          <section id="app-view" class="view application-view" data-section="overview" hidden>
+            <div class="app-layout">
+              <aside class="app-instance-rail" aria-label="Workflow instances">
+                <div class="app-template-section"><span class="eyebrow">TEMPLATE</span><button id="app-template" class="app-run-link" type="button" aria-label="View current workflow template" aria-pressed="false"><span class="template-mark" data-icon="graph"></span><span><strong id="app-template-name">Current template</strong><small id="app-template-version">Latest design</small></span></button></div>
+                <div class="app-instance-rail-head"><span class="eyebrow">INSTANCES</span><button id="app-new-run" class="primary" title="New instance" aria-label="New instance"><span data-icon="plus"></span>New</button></div>
+                <nav id="app-run-list" aria-label="Instances"><p class="empty">No instances yet.<br>Start one to run this template.</p></nav>
+              </aside>
+              <div class="app-main">
+                <div class="view-toolbar app-run-toolbar"><div><strong id="app-run-status">Template</strong><span id="app-run-version">Current workflow definition.</span></div><div><a id="app-edit-template" class="button" target="_blank" rel="noopener">Edit template</a><button id="app-pause-run" hidden>Pause</button><button id="stop-app-run" hidden>Stop</button><button id="app-rerun-run" hidden>Rerun</button><button id="app-delete-run" hidden>Delete</button><button id="inspect-app-run" hidden>Execution</button></div></div>
+                <div id="app-run-error" class="app-run-error" hidden></div>
+                <nav class="application-tabs" aria-label="Application sections"><button data-app-section="overview" aria-pressed="true">Overview</button><button data-app-section="workflow" aria-pressed="false">Workflow</button><button data-app-section="files" aria-pressed="false">Files</button><button data-app-section="results" aria-pressed="false">Results</button><button data-app-section="activity" aria-pressed="false">Activity</button><span id="app-progress-label">READY TO RUN</span></nav>
+                <div id="app-reviews"></div>
+                <div id="app-flow" hidden></div>
+                <div id="app-files" class="app-files" hidden>
+                  <p id="app-files-empty" class="empty">Start or select an instance to inspect its files.</p>
+                  <div id="app-files-body" class="app-files-body" hidden>
+                    <div class="instance-file-toolbar"><div><strong id="instance-file-path">Execution directory</strong><span id="instance-file-status">Choose a file to inspect or edit.</span></div><div><button id="open-instance-editor"><span data-icon="external"></span>Open in IDE</button><button id="reload-instance-file">Reload</button><button id="save-instance-file" class="primary">Save</button></div></div>
+                    <div class="instance-file-layout">
+                      <nav id="instance-file-tree" aria-label="Instance files"></nav>
+                      <div class="source-editor-wrap instance-editor-wrap">
+                        <pre id="instance-file-highlight" class="code-highlight" aria-hidden="true"></pre>
+                        <textarea id="instance-file-editor" spellcheck="false" aria-label="Instance file editor"></textarea>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div id="app-panels" class="application-panels" data-section="overview"></div>
+                <div id="app-execution" hidden><div id="run-detail"><p class="empty">Select an instance to inspect its actual execution.</p></div></div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <div id="agent-resizer" role="separator" aria-label="Resize team panel" aria-orientation="vertical" tabindex="0"></div>
+        <aside class="agent-panel" id="agent-panel" aria-label="Design team conversation">
+          <nav class="agent-role-tabs" aria-label="Team role"><button id="role-architect" aria-pressed="true"><span data-icon="graph"></span>Lead</button><button id="role-builder" aria-pressed="false"><span data-icon="code"></span>Builder</button><button id="role-worker" aria-pressed="false" hidden><span data-icon="chat"></span>Worker</button><button id="role-supervisor" aria-pressed="false" hidden><span data-icon="shield"></span>Supervisor</button></nav>
+          <header><div><span class="eyebrow" id="agent-role">DESIGN LEAD</span><h2 id="agent-title">Coordinate the team</h2></div><div class="agent-header-actions"><button id="agent-back" hidden>Lead</button><button id="agent-expand-work" class="icon-button" aria-pressed="false" aria-label="Expand all Working sections" title="Expand all Working sections"><span data-icon="layers"></span></button><button id="agent-maximize" class="icon-button" aria-pressed="false" aria-label="Maximize team panel" title="Maximize team panel"><span data-icon="expand"></span></button></div></header>
+          <p id="agent-description">The Lead shares the canvas with you and coordinates implementation, benchmark authoring and regression tuning.</p>
+          <div class="agent-settings"><label>Model<span class="model-picker"><input id="model" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="model-options" aria-expanded="false" autocomplete="off" placeholder="Loading model…"><button type="button" id="choose-model" title="Choose model" aria-label="Choose model" tabindex="-1"></button></span></label><div id="model-options" role="listbox" aria-label="Models" hidden></div><label class="effort-setting">Effort<select id="effort"><option value="">Loading…</option></select></label><button type="button" id="load-models" title="Refresh model catalog" aria-label="Load model catalog"><span data-icon="refresh"></span></button></div>
+          <div class="team-strip" id="team-strip"><span><i class="team-dot" id="architect-dot"></i>Lead <small id="architect-state">ready</small></span><span><i class="team-dot" id="builder-dot"></i>Builder <small id="builder-state">not started</small></span><span><i class="team-dot" id="benchmark-dot"></i>Benchmark <small id="benchmark-state">not started</small></span><span><i class="team-dot" id="regression-dot"></i>Regression <small id="regression-state">not started</small></span><span id="team-summary" class="team-summary">shared task board</span></div>
+          <div class="agent-transcript-wrap">
+            <div id="agent-transcript" tabindex="0" aria-label="Team messages"><p class="empty">Your ideas belong here.<br>Describe a workflow to start building together.</p></div>
+            <button type="button" id="agent-follow" class="agent-follow" hidden title="Back to latest activity"><span data-icon="chevron-down"></span><span data-follow-label>Back to bottom</span></button>
+          </div>
+          <div id="agent-approvals"></div>
+          <div id="agent-state" role="status"><span class="run-spinner" id="agent-spinner" hidden aria-hidden="true"></span><span id="agent-state-text">Ready</span></div>
+          <form id="agent-form" class="agent-composer">
+            <div id="agent-attachments" class="agent-attachments" hidden></div>
+            <div id="agent-slash-menu" class="agent-slash-menu" role="listbox" aria-label="Commands" hidden></div>
+            <textarea id="agent-input" rows="1" placeholder="Describe your workflow…" aria-label="Message to the design team"></textarea>
+            <div class="agent-composer-toolbar">
+              <div class="agent-composer-tools">
+                <button type="button" id="attach-agent-file" class="icon-button" title="Attach image or text file" aria-label="Attach image or text file"><span data-icon="paperclip"></span></button>
+                <input type="file" id="agent-file-input" multiple hidden />
+                <span class="agent-composer-directory" id="agent-directory"></span>
+              </div>
+              <div class="agent-composer-submit">
+                <span class="agent-composer-hint">Enter to send · Shift/Ctrl+Enter for newline</span>
+                <button type="button" id="stop-agent" class="agent-stop-button" hidden title="Stop turn" aria-label="Stop"><span data-icon="stop"></span></button>
+                <button type="submit" class="agent-send-button" id="send-agent" title="Send message" aria-label="Send" disabled><span data-icon="send"></span></button>
+              </div>
+            </div>
+          </form>
+        </aside>
+      </div>
+    </div>
+    <dialog id="create-dialog"><form id="create-form"><header><h2>New template</h2><button type="button" data-close-dialog aria-label="Close">×</button></header><label>Name<input name="name" required placeholder="Article research"></label><label>Template ID <span class="muted">Optional · generated from the name</span><input name="id" maxlength="64" placeholder="article-research" aria-describedby="workflow-id-hint"></label><p id="workflow-id-hint" class="muted">Templates are reusable. Choose an execution directory when you start an instance.</p><footer><button type="submit" class="primary">Create template</button></footer></form></dialog>
+    <dialog id="import-dialog"><form id="import-form"><header><h2>Import template</h2><button type="button" data-close-dialog aria-label="Close">×</button></header><label>Bundle<input name="file" type="file" accept=".json" required></label><label>New ID (optional)<input name="id"></label><p class="muted">Import adds source and configuration. Choose an execution directory at run time. No code runs or dependencies install.</p><footer><button type="submit" class="primary">Import</button></footer></form></dialog>
+    <dialog id="run-dialog"><form id="run-form"><header><div><span class="eyebrow">NEW INSTANCE</span><h2>Choose an execution directory</h2></div><button type="button" data-close-dialog aria-label="Close">×</button></header><p class="muted">The template stays unchanged. This instance pins its own source, graph, checkpoints, files and results. Editing the template later only affects future instances.</p><label for="run-project">Absolute path<input id="run-project" name="project" required autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="run-directories" placeholder="/home/you/project"></label><div class="directory-navigation"><span id="run-directory-location"></span><button type="button" id="run-directory-up" title="Parent directory" aria-label="Parent directory">Up</button><button type="button" id="run-directory-root" title="Root directory" aria-label="Root directory">/</button></div><div id="run-directories" class="directory-list" role="listbox" aria-label="Directories"></div><p class="muted directory-hint">Type / to browse. /t filters names; /t/ opens that directory. Use ↑ ↓ and Enter to select.</p><p id="run-error" role="alert" hidden></p><footer><button type="button" data-close-dialog>Cancel</button><button type="submit" class="primary">Start pinned instance</button></footer></form></dialog>
+    <dialog id="node-message-dialog"><form id="node-message-form"><header><div><span class="eyebrow">NODE INPUT</span><h2 id="node-message-title">Send input to this node</h2></div><button type="button" data-close-dialog aria-label="Close">×</button></header><p class="muted">This sends a saved follow-up to the worker conversation, or supplies input for a replay. It does not rewrite already committed results.</p><label>Message<textarea id="node-message-text" rows="5" required></textarea></label><footer><button type="button" data-close-dialog>Cancel</button><button type="submit" class="primary">Send</button></footer></form></dialog>
+    <div id="canvas-menu" role="menu" aria-label="Canvas actions" hidden></div>
+    <dialog id="canvas-shortcuts-dialog"><header><h2>Canvas shortcuts</h2><button data-close-dialog aria-label="Close">×</button></header><p class="muted">Click the canvas or a block first. Text fields keep their normal shortcuts. On macOS, use ⌘ instead of Ctrl.</p><dl class="canvas-shortcut-list"><dt>Select more blocks</dt><dd>Shift / Ctrl / ⌘ + click</dd><dt>Select all blocks</dt><dd>Ctrl+A</dd><dt>Copy / cut / paste</dt><dd>Ctrl+C / X / V</dd><dt>Duplicate selected blocks</dt><dd>Ctrl+D</dd><dt>Delete selected blocks</dt><dd>Delete / Backspace</dd><dt>Undo / redo</dt><dd>Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y</dd><dt>Edit selected block</dt><dd>Enter</dd><dt>Cancel connection / clear selection</dt><dd>Esc</dd><dt>Open context menu</dt><dd>Right-click / Shift+F10</dd><dt>Show shortcuts</dt><dd>?</dd></dl><p class="muted">Drag selected blocks together. Click a block's right connector, then its destination. Right-click a connection to edit or delete it. Right-click empty canvas to add or paste at that position.</p></dialog>
+    <dialog id="connection-dialog"><form id="connection-form"><header><h2>Connect functional blocks</h2><button type="button" data-close-dialog aria-label="Close">×</button></header><label>From<select name="from"></select></label><label>To<select name="to"></select></label><label>Relationship type<select name="kind"><option value="sequence">Next step</option><option value="data">Produces / passes data</option><option value="branch">Condition / branch</option><option value="dependency">Depends on</option><option value="feedback">Loop / retry</option></select></label><label>Relationship<input name="label" placeholder="Provides classified articles"></label><p class="muted">Describes a relationship. Execution order is implemented in code.</p><footer><button type="submit" class="primary">Connect</button></footer></form></dialog>
+    <dialog id="docs-dialog"><header><h2>Interface reference</h2><button data-close-dialog aria-label="Close">×</button></header><nav id="docs-topics"></nav><pre id="docs-content"></pre></dialog>
+    <dialog id="command-dialog"><header><h2 id="command-dialog-title">Commands</h2><button data-close-dialog aria-label="Close">×</button></header><div id="command-dialog-body" class="command-dialog-body"></div></dialog>
+  </body>
+</html>

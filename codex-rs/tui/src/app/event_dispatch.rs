@@ -93,6 +93,7 @@ impl App {
                     | AppEvent::ResetTranscriptForThreadSwitch
                     | AppEvent::ResetTranscriptForThreadSwitchPreservingScreen
                     | AppEvent::FinishPromptRevert { .. }
+                    | AppEvent::BlueprintLoaded { .. }
                     | AppEvent::ManagedWorktreeCreated(_)
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
                     | AppEvent::AgentsOverviewPinToggled { .. }
@@ -3088,6 +3089,22 @@ impl App {
             }
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
             AppEvent::OpenTaskGraph => self.open_task_graph(app_server, None),
+            AppEvent::BlueprintCommand(command) => self.blueprint_command(app_server, &command),
+            AppEvent::BlueprintAction { context, action } => {
+                if self.blueprint_context_matches(app_server, &context) {
+                    self.blueprint_action(app_server, context, action);
+                }
+            }
+            AppEvent::BlueprintLoaded { context, request_id, request, input, result } => {
+                if self.pending_blueprint_request == Some(request_id) {
+                    self.pending_blueprint_request = None;
+                    if self.blueprint_context_matches(app_server, &context) {
+                        self.finish_blueprint_request(context, request, input, result);
+                    } else if result.is_err() && input.is_some() {
+                        self.retain_blueprint_failure(context, request, input);
+                    }
+                }
+            }
             AppEvent::PreferencesCommand(command) => self.preferences_command(app_server, &command),
             AppEvent::EditPreference(entry) => self.chat_widget.show_preference_prompt(entry),
             AppEvent::PreferencesLoaded {backend_id,thread_id,result} => {

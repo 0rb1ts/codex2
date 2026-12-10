@@ -197,6 +197,39 @@ async fn task_graph_slash_command_opens_view_without_submitting_to_model() {
 }
 
 #[tokio::test]
+async fn blueprint_slash_command_dispatches_without_submitting_to_model() {
+    let (mut chat, mut events, mut ops) = make_chatwidget_manual(None).await;
+    chat.dispatch_command(SlashCommand::Blueprint);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event, AppEvent::BlueprintCommand(command) if command.is_empty()
+        ))
+    );
+    chat.dispatch_command_with_args(SlashCommand::Blueprint, "open b_demo".into(), Vec::new());
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event, AppEvent::BlueprintCommand(command) if command == "open b_demo"
+        ))
+    );
+    assert!(ops.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn blueprint_binding_requires_an_idle_writable_session() {
+    let (mut chat, _, _) = make_chatwidget_manual(None).await;
+    chat.thread_id = Some(ThreadId::new());
+    assert!(chat.can_bind_blueprint());
+    chat.bottom_pane.set_task_running(true);
+    assert!(!chat.can_bind_blueprint());
+    chat.bottom_pane.set_task_running(false);
+    chat.external_writer_view = true;
+    assert!(!chat.can_bind_blueprint());
+    chat.external_writer_view = false;
+    chat.thread_id = None;
+    assert!(!chat.can_bind_blueprint());
+}
+
+#[tokio::test]
 async fn slash_compact_eagerly_queues_follow_up_before_turn_start() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 

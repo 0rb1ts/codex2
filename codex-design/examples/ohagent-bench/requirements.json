@@ -1,0 +1,21 @@
+{
+  "nodes": [
+    {"id":"inputs","kind":"input","title":"Historical source only","description":"Supply a target file at its historical version, with complete ancestors and no future fix objects or descriptive case names.","inputs":"Prepared repository snapshots and opaque task IDs","constraints":"No labels, future history or network access for investigators","position":{"x":70,"y":100},"implementation":["preflight","helpers/native.py"]},
+    {"id":"inspect","kind":"agent","title":"Locate the defect","description":"Use ohagent's bounded read-only source toolbox. Synthesize a short conclusion from observed source when uncertain; only then try a second independent sample in balanced mode.","outputs":"At most two source-verified candidate locations","position":{"x":420,"y":100},"implementation":["workflow.ts:investigate","workflow.ts:synthesize","helpers/native.py"]},
+    {"id":"trace","kind":"task","title":"Trace the change chain","description":"Use ohagent's historical line-chain tracer. It selects introducing commits from actual ancestors, not fabricated hashes.","outputs":"At most two locations, each three introducing commit candidates and two CWEs","position":{"x":770,"y":100},"implementation":["workflow.ts:trace","helpers/native.py"]},
+    {"id":"checks","kind":"decision","title":"Check the evidence","description":"Validate exact source positions, JSON structure and commit ancestry without looking at expected answers.","position":{"x":770,"y":360},"implementation":["helpers/bench.mjs:validateGuesses"]},
+    {"id":"score","kind":"task","title":"Grade independently","description":"Use the original ohagent bench scorer. Give 5 points for location, then 4 for commit, then 1 for CWE, using existing labels without changing them.","position":{"x":420,"y":360},"implementation":["helpers/bench.mjs:grade","grade"]},
+    {"id":"monitor","kind":"output","title":"Inspect progress and results","description":"Show per-case phases, investigator candidates and trace evidence on the live graph, plus scored tables, billed tokens, elapsed time and artifact paths.","position":{"x":70,"y":360},"implementation":["ui.json","flow.json","workflow.ts:publishProgress"]}
+  ],
+  "edges": [
+    {"from":"inputs","to":"inspect","kind":"data"},
+    {"from":"inspect","to":"trace","kind":"sequence"},
+    {"from":"trace","to":"checks","kind":"sequence"},
+    {"from":"checks","to":"score","kind":"dependency"},
+    {"from":"score","to":"monitor","kind":"data"}
+  ],
+  "groups": [
+    {"id":"evidence","title":"Blind source investigation · parallel per case","members":["inputs","inspect","trace"]},
+    {"id":"audit","title":"Deterministic validation and transparent reporting","members":["checks","score","monitor"]}
+  ]
+}

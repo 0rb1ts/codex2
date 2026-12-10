@@ -1059,6 +1059,8 @@ See the Codex keymap documentation for supported actions and examples."
             thread_event_listener_tasks: HashMap::new(),
             agent_navigation: AgentNavigationState::default(),
             pending_task_graph_request: None,
+            pending_blueprint_request: None,
+            blueprint_recovery: None,
             agents_overview,
             side_threads: HashMap::new(),
             side_companions: HashMap::new(),

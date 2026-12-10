@@ -7176,6 +7176,30 @@ class WindowsWorldWritableWarningNotification(BaseModel):
     sample_paths: Annotated[list[str], Field(alias="samplePaths")]
 
 
+class WorkflowParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    request: Any
+
+
+class WorkflowResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    result: Any
+
+
+class WorkflowUpdatedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str | None = None
+    project: str
+    resync_required: Annotated[bool, Field(alias="resyncRequired")]
+    revision: int | None = None
+
+
 class WorkspaceMessageType(Enum):
     headline = "headline"
     announcement = "announcement"
@@ -7607,6 +7631,15 @@ class PreferencesRequest(BaseModel):
     id: RequestId
     method: Annotated[Literal["preferences"], Field(title="PreferencesRequestMethod")]
     params: PreferencesParams
+
+
+class WorkflowRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[Literal["workflow"], Field(title="WorkflowRequestMethod")]
+    params: WorkflowParams
 
 
 class ThreadSectionListRequest(BaseModel):
@@ -10017,6 +10050,23 @@ class ThreadAttachmentUpdatedServerNotification(BaseModel):
         Field(title="Thread/attachment/updatedNotificationMethod"),
     ]
     params: ThreadAttachmentUpdatedNotification
+
+
+class WorkflowUpdatedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["workflow/updated"], Field(title="Workflow/updatedNotificationMethod")
+    ]
+    params: WorkflowUpdatedNotification
 
 
 class ThreadPredictionUpdatedServerNotification(BaseModel):
@@ -13609,6 +13659,7 @@ class ClientRequest(
         | ThreadRevertRequest
         | ThreadTaskGraphRequest
         | PreferencesRequest
+        | WorkflowRequest
         | ThreadListRequest
         | ThreadSectionListRequest
         | ThreadSectionCreateRequest
@@ -13722,6 +13773,7 @@ class ClientRequest(
         | ThreadRevertRequest
         | ThreadTaskGraphRequest
         | PreferencesRequest
+        | WorkflowRequest
         | ThreadListRequest
         | ThreadSectionListRequest
         | ThreadSectionCreateRequest
@@ -13998,6 +14050,7 @@ class ServerNotification(
         | ThreadSectionChangedServerNotification
         | ThreadAttachmentUpdatedServerNotification
         | ThreadGoalUpdatedServerNotification
+        | WorkflowUpdatedServerNotification
         | ThreadPredictionUpdatedServerNotification
         | ThreadGoalClearedServerNotification
         | ThreadQueueChangedServerNotification
@@ -14087,6 +14140,7 @@ class ServerNotification(
         | ThreadSectionChangedServerNotification
         | ThreadAttachmentUpdatedServerNotification
         | ThreadGoalUpdatedServerNotification
+        | WorkflowUpdatedServerNotification
         | ThreadPredictionUpdatedServerNotification
         | ThreadGoalClearedServerNotification
         | ThreadQueueChangedServerNotification

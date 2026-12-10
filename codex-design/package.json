@@ -1,0 +1,12 @@
+{
+  "name": "@codex2/design",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "A programmable workflow workbench powered by Codex2",
+  "bin": { "codex-design": "bin/codex-design.mjs" },
+  "exports": { ".": { "types": "./sdk.d.ts", "import": "./sdk.mjs" } },
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test test/*.test.mjs", "build:browser": "node build-browser.mjs", "build:transport": "node build-transport.mjs" },
+  "devDependencies": { "dompurify": "3.4.16", "esbuild": "0.25.12", "marked": "18.1.0", "ws": "8.23.1" }
+}

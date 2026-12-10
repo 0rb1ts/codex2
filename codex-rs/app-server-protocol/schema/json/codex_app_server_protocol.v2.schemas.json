@@ -2531,6 +2531,30 @@
             },
             "method": {
               "enum": [
+                "workflow"
+              ],
+              "title": "WorkflowRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/WorkflowParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "WorkflowRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/list"
               ],
               "title": "Thread/listRequestMethod",
@@ -17763,6 +17787,26 @@
           "properties": {
             "method": {
               "enum": [
+                "workflow/updated"
+              ],
+              "title": "Workflow/updatedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/WorkflowUpdatedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Workflow/updatedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "thread/prediction/updated"
               ],
               "title": "Thread/prediction/updatedNotificationMethod",
@@ -26047,6 +26091,58 @@
         "samplePaths"
       ],
       "title": "WindowsWorldWritableWarningNotification",
+      "type": "object"
+    },
+    "WorkflowParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "request": true
+      },
+      "required": [
+        "request"
+      ],
+      "title": "WorkflowParams",
+      "type": "object"
+    },
+    "WorkflowResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "result": true
+      },
+      "required": [
+        "result"
+      ],
+      "title": "WorkflowResponse",
+      "type": "object"
+    },
+    "WorkflowUpdatedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "resyncRequired": {
+          "type": "boolean"
+        },
+        "revision": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "resyncRequired"
+      ],
+      "title": "WorkflowUpdatedNotification",
       "type": "object"
     },
     "WorkspaceMessage": {

@@ -1,0 +1,102 @@
+{
+  "nodes": [
+    {
+      "id": "preflight",
+      "kind": "input",
+      "title": "Validate historical inputs",
+      "description": "Load opaque tasks, pin the selected suite and verify every repository revision before any model call.",
+      "position": { "x": 40, "y": 60 }
+    },
+    {
+      "id": "rank",
+      "kind": "task",
+      "title": "Zero-token surface ranking",
+      "description": "Rank trust-boundary functions, small security wrappers, hot regions and lens-specific candidates without spending model tokens.",
+      "position": { "x": 300, "y": 60 }
+    },
+    {
+      "id": "audit",
+      "kind": "parallel",
+      "title": "Parallel function audits",
+      "description": "Audit a diversified shortlist of small and security-relevant functions with bounds, authorization, lifetime and parsing lenses.",
+      "position": { "x": 560, "y": 60 }
+    },
+    {
+      "id": "investigate",
+      "kind": "task",
+      "title": "Bounded native investigation",
+      "description": "Run ohagent's read-only, ancestry-limited investigator with the zero-token shortlist injected as a lead.",
+      "position": { "x": 820, "y": 60 }
+    },
+    {
+      "id": "verify",
+      "kind": "task",
+      "title": "Adversarial verification",
+      "description": "An independent skeptic checks reachability, upstream guards, API semantics and exact root-cause line; it never silently vetoes the only candidate.",
+      "position": { "x": 1080, "y": 60 }
+    },
+    {
+      "id": "trace",
+      "kind": "task",
+      "title": "Trace the change chain",
+      "description": "Follow the candidate line through ancestor history to find the introducing commit; future repair objects remain unavailable.",
+      "position": { "x": 1340, "y": 60 }
+    },
+    {
+      "id": "check",
+      "kind": "task",
+      "title": "Validate evidence",
+      "description": "Deterministically re-check the quoted source line, file path and ancestor commit hashes before scoring.",
+      "position": { "x": 1600, "y": 60 }
+    },
+    {
+      "id": "grade",
+      "kind": "task",
+      "title": "Score with ohagent",
+      "description": "Run the unchanged project scorer only after inference. No labels or score feedback reach the workers.",
+      "position": { "x": 1860, "y": 60 }
+    },
+    {
+      "id": "output/report",
+      "kind": "artifact",
+      "title": "Scores, usage and evidence",
+      "description": "Publish case outcomes, score snapshots, billed token counts, wall time and the Markdown report.",
+      "position": { "x": 2120, "y": 60 }
+    },
+    {
+      "id": "output/cases",
+      "kind": "artifact",
+      "title": "Case progress",
+      "description": "Per-case stage, elapsed time, reported tokens and score.",
+      "position": { "x": 560, "y": 280 }
+    },
+    {
+      "id": "output/scores",
+      "kind": "artifact",
+      "title": "Suite scores",
+      "description": "Location, introducing-commit and CWE hit counts for each suite.",
+      "position": { "x": 1600, "y": 280 }
+    },
+    {
+      "id": "output/artifacts",
+      "kind": "artifact",
+      "title": "Saved evidence",
+      "description": "Predictions, scorer snapshots and the saved report under results/RUN.",
+      "position": { "x": 1860, "y": 280 }
+    }
+  ],
+  "edges": [
+    { "from": "preflight", "to": "rank", "label": "pinned historical tasks" },
+    { "from": "rank", "to": "audit", "label": "function and lens shortlist" },
+    { "from": "audit", "to": "investigate", "label": "weak or empty audit" },
+    { "from": "audit", "to": "verify", "label": "audit candidates" },
+    { "from": "investigate", "to": "verify", "label": "native candidates" },
+    { "from": "verify", "to": "trace", "label": "kept candidates + nearby alternate" },
+    { "from": "trace", "to": "check", "label": "line and ancestor evidence" },
+    { "from": "check", "to": "grade", "label": "validated predictions" },
+    { "from": "grade", "to": "output/report", "kind": "data", "label": "final report" },
+    { "from": "audit", "to": "output/cases", "kind": "data", "label": "case stages" },
+    { "from": "check", "to": "output/scores", "kind": "data", "label": "suite hits" },
+    { "from": "grade", "to": "output/artifacts", "kind": "data", "label": "saved evidence" }
+  ]
+}

@@ -219,6 +219,7 @@ mod backend_events;
 pub(crate) mod backend_selection;
 pub(crate) mod backend_sessions;
 mod background_requests;
+pub(crate) mod blueprint;
 mod composer_hints;
 mod config_panel;
 mod config_persistence;
@@ -649,6 +650,8 @@ pub(crate) struct App {
     thread_event_listener_tasks: HashMap<ThreadId, JoinHandle<()>>,
     agent_navigation: AgentNavigationState,
     pending_task_graph_request: Option<Uuid>,
+    pending_blueprint_request: Option<Uuid>,
+    blueprint_recovery: Option<blueprint::BlueprintRecovery>,
     agents_overview: agents_overview::AgentsOverviewState,
     side_threads: HashMap<ThreadId, SideThreadState>,
     /// A parked parent view survives child cleanup until its own replay finishes.

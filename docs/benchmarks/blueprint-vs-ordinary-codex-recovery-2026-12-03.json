@@ -1,0 +1,181 @@
+{
+  "status": "generation_service_interference",
+  "trial_start_date": "2026-12-02",
+  "trial_end_date": "2026-12-03",
+  "evidence_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261202-pro-matched-recovery-151226",
+  "benchmark": "SWE-bench Pro V2 HARD-51",
+  "instance_id": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+  "model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "budgets_per_arm": {
+    "reported_tokens": 8000000,
+    "wall_seconds": 7200,
+    "context_window": 500000,
+    "usable_context_window": 475000,
+    "auto_compact_limit": 400000
+  },
+  "prompts": {
+    "common_prefix_utf8_bytes": 2587,
+    "identical_common_prefix": true,
+    "identical_to_previous_authorized_pair": true,
+    "exact_text": "pro/prompts.json",
+    "task_specific_advice_given_to_one_arm": false
+  },
+  "blueprint": {
+    "termination": "original_whole_arm_7200_second_deadline",
+    "externally_interrupted_before_deadline": false,
+    "runtime_status": "cancelled",
+    "elapsed_to_freeze_seconds": 7201.291817981983,
+    "design_seconds": 133.51817600199138,
+    "task_nodes": 3,
+    "gate_nodes": 1,
+    "actual_worker_concurrency": 1,
+    "completed_task_nodes": 1,
+    "integration_executed": false,
+    "human_gate_reached": false,
+    "automatic_failed_node_retry_observed": true,
+    "completed_nodes_reexecuted": false,
+    "attempts": [
+      {
+        "node": "marc-field-layer",
+        "thread_id": "01a23758-6143-7942-a3f5-06a595b98ded",
+        "status": "done",
+        "reported_tokens": 2406228
+      },
+      {
+        "node": "marc-parse-880",
+        "thread_id": "01a23763-d00c-76b2-ba87-16ab5f8c938f",
+        "status": "failed",
+        "reason": "HTTP 504",
+        "reported_tokens": 1817282
+      },
+      {
+        "node": "marc-parse-880",
+        "thread_id": "01a237a5-4be8-7a92-a934-246487a5b051",
+        "status": "superseded_by_arm_cancellation",
+        "completed_model_responses": 0,
+        "reported_tokens": null
+      }
+    ],
+    "frozen_candidate_checks": {
+      "f2p_passed": 11,
+      "f2p_total": 11,
+      "p2p_passed": 49,
+      "p2p_total": 53,
+      "total_passed": 60,
+      "total_required": 64,
+      "fully_resolved": false
+    },
+    "regression_root_cause": "name_from_list does not fully strip trailing punctuation from each name component before joining, leaving intermediate commas or colons.",
+    "failed_p2p_cases": [
+      "TestParseMARCXML::test_xml[00schlgoog]",
+      "TestParseMARCXML::test_xml[1733mmoiresdel00vill]",
+      "TestParseMARCBinary::test_binary[memoirsofjosephf00fouc_meta.mrc]",
+      "TestParseMARCBinary::test_binary[lc_0444897283.mrc]"
+    ],
+    "patch_sha256": "9613b73b85fcf9dd2ba58731a4e185b865cf2a67a266ddad42ab435b13aeb9f3",
+    "usage": {
+      "responses": 86,
+      "input_tokens": 4545578,
+      "cached_input_tokens": 4269824,
+      "uncached_input_tokens": 275754,
+      "output_tokens": 87275,
+      "reasoning_output_tokens": 18146,
+      "total_reported_tokens": 4632853
+    },
+    "roles": {
+      "designer": {
+        "responses": 10,
+        "reported_tokens": 368804
+      },
+      "supervisor": {
+        "responses": 3,
+        "reported_tokens": 40539
+      },
+      "field_worker": {
+        "responses": 45,
+        "reported_tokens": 2406228
+      },
+      "parse_workers": {
+        "responses": 28,
+        "reported_tokens": 1817282
+      }
+    }
+  },
+  "ordinary_codex": {
+    "delegation_enabled": true,
+    "version": "v1",
+    "max_concurrent_children": 2,
+    "max_depth": 1,
+    "termination": "external_interrupt_after_first_request_http_504_and_retry_1_of_5",
+    "elapsed_to_freeze_seconds": 474.51421469298657,
+    "completed_model_responses": 0,
+    "tool_calls": 0,
+    "spawned_children": 0,
+    "reported_tokens": null,
+    "cost_known": false,
+    "model_quality_score": null,
+    "diagnostic_only_unchanged_baseline": {
+      "f2p_passed": 0,
+      "f2p_total": 11,
+      "p2p_passed": 53,
+      "p2p_total": 53
+    },
+    "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "generation_observations": {
+    "streaming_startup_check": {
+      "http_status": 200,
+      "status": "completed",
+      "seconds": 11.535,
+      "reported_tokens": 51
+    },
+    "short_streaming_check_during_stall": {
+      "error": "TimeoutError",
+      "seconds": 55.062,
+      "reported_tokens": null
+    },
+    "parser_consecutive_record_gaps_seconds": [
+      1832.793,
+      1974.393
+    ],
+    "parser_first_attempt_error": "504 Gateway Timeout: Upstream request exceeded the total time limit",
+    "ordinary_first_request_error": "504 Gateway Timeout: Upstream request exceeded the total time limit",
+    "provider_configuration_matches_current": true,
+    "upstream_root_cause_identified": false
+  },
+  "scores": {
+    "controlled_performance_comparison_available": false,
+    "model_quality_comparison_available": false,
+    "architecture_winner": null,
+    "speedup": null,
+    "token_efficiency": null,
+    "reason": "Long generation stalls and explicit 504 errors affected both arms; ordinary Codex had no complete model response, and the blueprint reached its original wall deadline before integration."
+  },
+  "costs": {
+    "trial_reported_tokens": 4632853,
+    "startup_check_reported_tokens": 51,
+    "known_reported_tokens_total": 4632904,
+    "unreported_interrupted_request_costs_possible": true,
+    "previous_trials_excluded": true
+  },
+  "verification": {
+    "evidence": "pro/independent-audit.json",
+    "unique_usage_responses": 86,
+    "runtime_worker_tokens": 4223510,
+    "native_worker_tokens": 4223510,
+    "unknown_role_tokens": 0,
+    "zero_usage_response_records": 0,
+    "candidate_hashes_stable": true,
+    "all_model_and_effort_settings_correct": true,
+    "driver_sources_unchanged_during_execution": true,
+    "scope_audit_matches": 0,
+    "ordinary_family_quiescent": true,
+    "owned_processes_stopped": true,
+    "private_credentials_removed": true,
+    "production_processes_preserved": true,
+    "web_4178_http_status": 200,
+    "existing_driver_regression_suite_last_passed": 44,
+    "driver_tests_rerun_this_trial": false
+  }
+}

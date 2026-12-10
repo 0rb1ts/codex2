@@ -10,7 +10,8 @@ async function setup(page) {
   const branches = {};
   page.on('pageerror', error => errors.push(error.message));
   await page.route('http://127.0.0.1:4178/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
+    const pathname = new URL(route.request().url()).pathname;
+    const name = pathname === '/blueprints' ? 'index.html' : pathname.slice(1) || 'index.html';
     if (name === 'api/branches') {
       if (route.request().method() === 'DELETE') {
         const threadId = new URL(route.request().url()).searchParams.get('threadId');
@@ -25,7 +26,7 @@ async function setup(page) {
       }
       return route.fulfill({ json: branches });
     }
-    if (!['index.html', 'app.js', 'agents.js', 'graph.js', 'transcript.js', 'diff-view.js', 'vendor.js', 'style.css', 'math.css'].includes(name)) return route.fulfill({ status: 404, body: '' });
+    if (!['index.html', 'app.js', 'agents.js', 'graph.js', 'blueprint.js', 'blueprint.css', 'transcript.js', 'diff-view.js', 'vendor.js', 'style.css', 'math.css'].includes(name)) return route.fulfill({ status: 404, body: '' });
     const body = await readFile(new URL(`../../static/${name}`, import.meta.url));
     await route.fulfill({ body, contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html' });
   });
@@ -44,6 +45,7 @@ async function setup(page) {
     window.top.mockBackend ||= JSON.parse(sessionStorage.getItem('mockBackend') || 'null') || { histories: { a: turns, b: [] }, forks: [] };
     const { histories, forks } = window.top.mockBackend;
     const permissionSettings = window.top.mockBackend.permissionSettings ||= {};
+    const modelSettings = window.top.mockBackend.modelSettings ||= {};
     const settingsFor = id => permissionSettings[id] ||= { approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false }, activePermissionProfile: { id: ':workspace' } };
     const selectPermissions = (settings, params) => {
       if (params.permissions) {
@@ -68,10 +70,81 @@ async function setup(page) {
         const request = JSON.parse(raw);
         this.requests.push(request);
         if (request.id == null) return;
+        if (request.method === 'thread/read' && window.mockThreadReadErrors?.[request.params.threadId]) return queueMicrotask(() => this.reply(request, null, window.mockThreadReadErrors[request.params.threadId]));
         if (window.mockErrors?.[request.method]) { queueMicrotask(() => this.reply(request, null, { message: window.mockErrors[request.method] })); return; }
         if (window.mockHoldMethods?.includes(request.method)) { this.held.push(request); return; }
         if (['turn/start', 'turn/steer', 'turn/interrupt'].includes(request.method)) { this.held.push(request); return; }
         let result = {};
+        if (request.method === 'workflow') {
+          const source = window.top.mockBackend.workflow ||= { blueprints: [], bindings: {} };
+          const args = request.params.request;
+          if (args.action === 'worker_binding') result = { result: { binding: source.workerBindings?.[args.thread_id] || { id: 'managed-blueprint', run_id: 'managed-run', node_id: 'worker-node', attempt_id: 'managed-attempt', status: 'done', current: true, conversation: null } } };
+          if (args.action === 'run_read') result = { result: { run: args.node_id ? source.runDetails?.[args.node_id] || null : source.run || null } };
+          if (args.action === 'run_message') {
+            const messages = source.workerMessages ||= {};
+            messages[args.client_id] ||= { ...structuredClone(args), attempt_id: `followup-${Object.keys(messages).length}`, delivery: 'queued' };
+            result = { result: structuredClone(messages[args.client_id]) };
+          }
+          if (args.action === 'run_message_read') {
+            const saved = source.workerMessages?.[args.client_id];
+            if (!saved) return queueMicrotask(() => this.reply(request, null, { message: 'Message receipt not found' }));
+            if (saved.delivery === 'queued' && !source.holdWorkerMessages) {
+              saved.delivery = 'accepted'; saved.turnId = `followup-turn-${args.client_id}`;
+              const user = { id: args.client_id, clientId: args.client_id, type: 'userMessage', content: saved.input };
+              const answer = { id: `answer-${args.client_id}`, type: 'agentMessage', text: saved.mode === 'continue' ? 'Additional work completed in the same worker.' : 'Here is the explanation from the saved task context.' };
+              (window.top.mockBackend.histories[saved.thread_id] ||= []).push({ id: saved.turnId, status: 'completed', items: [user, answer] });
+              this.emit('turn/started', { threadId: saved.thread_id, turn: { id: saved.turnId, status: 'inProgress', items: [] } });
+              this.emit('item/completed', { threadId: saved.thread_id, turnId: saved.turnId, item: user });
+              this.emit('item/completed', { threadId: saved.thread_id, turnId: saved.turnId, item: answer });
+              this.emit('turn/completed', { threadId: saved.thread_id, turn: { id: saved.turnId, status: 'completed', items: [user, answer] } });
+            }
+            result = { result: structuredClone(saved) };
+          }
+          if (args.action === 'run_message_stop') {
+            for (const saved of Object.values(source.workerMessages || {})) if (saved.attempt_id === args.attempt_id) saved.delivery = 'not_delivered';
+            result = { result: { stop_requested: true } };
+          }
+          const binding = threadId => {
+            const saved = source.bindings[threadId];
+            return typeof saved === 'string' ? { id: saved, role: 'designer' } : saved;
+          };
+          if (args.action === 'sessions') {
+            const seen = new Set();
+            const sessions = Object.keys(source.bindings).filter(threadId => binding(threadId)?.role !== 'supervisor').sort().reverse().flatMap(threadId => {
+              const id = binding(threadId)?.id;
+              if (!id || seen.has(id)) return [];
+              seen.add(id);
+              const blueprint = source.blueprints.find(row => row.id === id);
+              return blueprint ? [{ thread_id: threadId, blueprint_id: id, project: blueprint.project, title: blueprint.title }] : [];
+            }).filter(row => !args.after || row.thread_id < args.after);
+            result = { result: { sessions: sessions.slice(0, args.limit || 60), next_cursor: sessions.length > (args.limit || 60) ? sessions[(args.limit || 60) - 1].thread_id : null } };
+          }
+          if (args.action === 'bindings') result = { result: { bindings: args.thread_ids.filter(id => binding(id)).map(thread_id => ({ thread_id, blueprint_id: binding(thread_id).id, ...(binding(thread_id).role === 'supervisor' ? { role: 'supervisor' } : {}), project: '/workspace/demo', title: 'Blueprint' })) } };
+          if (args.action === 'binding') result = { result: binding(args.thread_id) ? { id: binding(args.thread_id).id, ...(binding(args.thread_id).role === 'supervisor' ? { role: 'supervisor' } : {}) } : null };
+          if (args.action === 'list') result = { result: { blueprints: source.blueprints.filter(row => row.project === args.project) } };
+          if (args.action === 'read') result = { result: { blueprint: source.blueprints.find(row => row.id === args.id) } };
+          if (args.action === 'apply') {
+            if (window.mockBlueprintSaveError) return queueMicrotask(() => this.reply(request, null, { message: window.mockBlueprintSaveError }));
+            const blueprint = source.blueprints.find(row => row.id === args.id);
+            for (const operation of args.operations) {
+              if (operation.op === 'add_node') blueprint.nodes.push(operation.node);
+              if (operation.op === 'update_node') Object.assign(blueprint.nodes.find(node => node.id === operation.id), operation.fields);
+              if (operation.op === 'update_blueprint') Object.assign(blueprint, operation.fields);
+              if (operation.op === 'put_workspace') blueprint.workspaces.push(operation.workspace);
+              if (operation.op === 'add_edge') blueprint.edges.push({ from: operation.from, to: operation.to });
+            }
+            blueprint.revision += 1;
+            result = { result: { blueprint } };
+          }
+          if (args.action === 'designers') result = { result: { threads: Object.keys(source.bindings).filter(id => binding(id).id === args.id && binding(id).role === (args.role || 'designer')) } };
+          if (args.action === 'bind') { source.bindings[args.thread_id] = args.role === 'supervisor' ? { id: args.id, role: 'supervisor' } : args.id; result = { result: { id: args.id } }; }
+          if (args.action === 'subscribe' || args.action === 'unsubscribe') result = { result: { subscribed: args.action === 'subscribe' } };
+          if (args.action === 'create') {
+            const blueprint = { id: `blueprint-${source.blueprints.length + 1}`, title: args.title, goal: args.goal || '', project: args.project, revision: 1, published_revision: null, updated_at: Date.now(), nodes: [], edges: [], workspaces: [] };
+            source.blueprints.push(blueprint);
+            result = { result: { blueprint } };
+          }
+        }
         if (request.method === 'preferences') {
           const source = window.mockPreferences ||= {
             entries: [{ id: 'p1', key: 'language', text: 'Use Chinese', category: 'communication', scope: 'global', scope_id: '', state: 'active', origin: 'manual', revision: 2, condition: '', evidence: [], always: true }],
@@ -114,7 +187,7 @@ async function setup(page) {
             || { data: (window.top.mockBackend.agents || []).filter(row => Boolean(row.path?.includes('/archived_sessions/')) === request.params.archived) };
         }
         if (request.method === 'thread/search') result = { data: [thread('a'), thread('b')].map(thread => ({ thread, snippet: thread.name })) };
-        if (request.method === 'model/list') result = { data: [{ id: 'test-model', model: 'test-model', displayName: 'Test model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] };
+        if (request.method === 'model/list') result = { data: window.top.mockBackend.models || [{ id: 'test-model', model: 'test-model', displayName: 'Test model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] };
         if (request.method === 'thread/resume') {
           const source = histories[request.params.threadId] || [];
           const limit = request.params.initialTurnsPage?.limit || source.length;
@@ -128,7 +201,7 @@ async function setup(page) {
         if (request.method === 'thread/resume' && window.mockResumeId) result.thread = { ...result.thread, id: window.mockResumeId };
         if (request.method === 'thread/read') result = { thread: forks.find(row => row.id === request.params.threadId) || window.top.mockBackend.agents?.find(row => row.id === request.params.threadId) || thread(request.params.threadId) };
         if (request.method === 'thread/fork') {
-          const fork = { ...thread(`fork-${forks.length + 1}`), forkedFromId: request.params.threadId, path: `/codex/sessions/fork-${forks.length + 1}.jsonl` };
+          const fork = { ...thread(`fork-${forks.length + 1}`), forkedFromId: request.params.threadId, ephemeral: Boolean(request.params.ephemeral), path: request.params.ephemeral ? null : `/codex/sessions/fork-${forks.length + 1}.jsonl` };
           const source = histories[request.params.threadId] || [];
           const cut = request.params.beforeTurnId || request.params.lastTurnId;
           histories[fork.id] = cut ? source.slice(0, source.findIndex(turn => turn.id === cut) + (request.params.lastTurnId ? 1 : 0)) : [...source];
@@ -190,12 +263,18 @@ async function setup(page) {
           else result = { result: { ...graph, total_nodes: graph.nodes.length, nodes: graph.nodes.slice(offset, offset + limit), next_offset: offset + limit < graph.nodes.length ? offset + limit : null } };
         }
         if (request.method === 'thread/settings/update') {
+          const selection = modelSettings[request.params.threadId] ||= {};
+          if (request.params.model) selection.model = request.params.model;
+          if (Object.hasOwn(request.params, 'effort')) selection.effort = request.params.effort;
           const settings = selectPermissions(settingsFor(request.params.threadId), request.params);
           const notification = { threadId: request.params.threadId, threadSettings: { ...settings } };
           if (window.mockHoldPermissionConfirmation) window.mockPendingPermissions = notification;
           else queueMicrotask(() => this.emit('thread/settings/updated', notification));
         }
         if (['thread/resume', 'thread/start'].includes(request.method)) {
+          const selection = modelSettings[result.thread.id] ||= {};
+          if (request.method === 'thread/start' && request.params.model) selection.model = request.params.model;
+          Object.assign(result, { model: selection.model || result.model || 'test-model', reasoningEffort: selection.effort || null });
           const settings = request.method === 'thread/start'
             ? selectPermissions(settingsFor(result.thread.id), request.params)
             : settingsFor(result.thread.id);
@@ -223,6 +302,104 @@ async function send(page, text = 'Please investigate') {
   await page.locator('#send-turn').click();
 }
 
+test('Chat retires the Blueprint interface while keeping ordinary task memory', async ({ page }) => {
+  const errors = await setup(page);
+  await expect(page.locator('#blueprint-toggle')).toHaveCount(0);
+  await expect(page.locator('a[href="/blueprints"]')).toHaveCount(0);
+  await expect(page.locator('script[src*="blueprint.js"]')).toHaveCount(0);
+  await expect(page.locator('#graph-toggle')).toHaveCount(1);
+  await page.locator('#composer-input').fill('/blueprint');
+  await expect(page.locator('#slash-menu')).toContainText('Unknown command');
+  expect(errors).toEqual([]);
+});
+
+test('Codex Design conversations do not enter Chat projects or allocate unopened transcripts', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(async () => {
+    const design = { id: 'design-worker', name: 'Workflow worker', cwd: '/workspace/demo', threadSource: 'codex_design_worker' };
+    const designer = { ...design, id: 'design-author', threadSource: 'codex_design_designer' };
+    const supervisor = { ...design, id: 'design-supervisor', threadSource: 'codex_design_supervisor' };
+    const architect = { ...design, id: 'design-architect', threadSource: 'codex_design_architect' };
+    const builder = { ...design, id: 'design-builder', threadSource: 'codex_design_builder' };
+    const originatorOnly = { id: 'design-originator', name: 'Design worker', cwd: '/workspace/demo', originator: 'codex-design' };
+    const designHome = { id: 'design-home', name: 'Design session', cwd: '/home/user/.codex2/design/workflows/test', originator: 'codex-web-ui' };
+    window.mockListPages = { first: { data: [design, designer, supervisor, architect, builder, originatorOnly, designHome, { id: 'a', name: 'Ordinary session', cwd: '/workspace/demo' }] } };
+    await refreshThreads();
+    mockSocket.emit('thread/started', { thread: design });
+    mockSocket.emit('turn/started', { threadId: design.id, turn: { id: 'design-turn', items: [] } });
+    mockSocket.emit('thread/started', { thread: supervisor });
+    mockSocket.emit('turn/started', { threadId: supervisor.id, turn: { id: 'supervisor-turn', items: [] } });
+  });
+  await expect(page.locator('[data-thread-id="a"]')).toBeVisible();
+  await expect(page.locator('[data-thread-id="design-worker"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-author"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-supervisor"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-architect"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-builder"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-originator"]')).toHaveCount(0);
+  await expect(page.locator('[data-thread-id="design-home"]')).toHaveCount(0);
+  expect(await page.evaluate(() => state.runtimes.has('design-worker'))).toBe(false);
+  expect(await page.evaluate(() => state.runtimes.has('design-supervisor'))).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('btw streams an ephemeral question without saving a branch or changing the parent', async ({ page }) => {
+  const errors = await setup(page);
+  await emit(page, 'turn/started', { turn: { id: 'live', status: 'inProgress', items: [] } });
+  await page.locator('#composer-input').fill('/btw What does the current plan mean?');
+  await page.locator('#composer-input').press('Enter');
+  await expect(page.getByRole('region', { name: 'Temporary question', exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => mockSocket.held.some(request => request.method === 'turn/start'))).toBe(true);
+  const request = await page.evaluate(() => mockSocket.requests.find(request => request.method === 'thread/fork'));
+  expect(request.params).toMatchObject({ threadId: 'a', ephemeral: true, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' });
+  expect(request.params.deferGoalContinuation).toBeUndefined();
+  expect(request.params.lastTurnId).toBeUndefined();
+  expect(request.params.developerInstructions).toContain('original task continues separately');
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => ['turn/start', 'turn/steer', 'turn/interrupt'].includes(request.method) && request.params.threadId === 'a'))).toEqual([]);
+  expect(await page.evaluate(() => mockSocket.held.find(request => request.method === 'turn/start').params.input[0].text)).toContain('What does the current plan mean?');
+  const threadId = await page.evaluate(() => temporaryQuestion.threadId);
+  await page.evaluate(threadId => {
+    mockSocket.emit('turn/started', { threadId, turn: { id: 'btw-turn', status: 'inProgress', items: [] } });
+    mockSocket.emit('item/agentMessage/delta', { threadId, turnId: 'btw-turn', itemId: 'btw-answer', delta: 'Temporary streamed answer' });
+  }, threadId);
+  await expect(page.locator('.btw-panel .chat-assistant')).toContainText('Temporary streamed answer');
+  expect(await page.evaluate(() => Object.keys(state.branches))).not.toContain(threadId);
+  expect(await page.evaluate(threadId => Object.keys(sessionStorage).some(key => key.includes(threadId)), threadId)).toBe(false);
+  await expect(page.locator('#conversation')).not.toContainText('Temporary streamed answer');
+  await page.evaluate(() => { window.discardedBtwView = temporaryQuestion.view; });
+  await page.getByRole('button', { name: 'Close temporary question', exact: true }).click();
+  await expect(page.locator('.btw-panel')).toHaveCount(0);
+  expect(await page.evaluate(() => discardedBtwView.events.signal.aborted && discardedBtwView.entries.length === 0)).toBe(true);
+  await expect.poll(() => page.evaluate(threadId => mockSocket.requests.some(request => request.method === 'turn/interrupt' && request.params.threadId === threadId), threadId)).toBe(true);
+  expect(await page.evaluate(() => runtimeFor('a').running)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+
+
+
+
+test('unopened workflow worker streams do not allocate transcripts or hide human approval requests', async ({ page }) => {
+  const errors = await setup(page);
+  const outcome = await page.evaluate(() => {
+    const before = state.activity.length;
+    handleNotification('thread/started', { thread: { id: 'workflow-worker', threadSource: 'workflow_worker' } });
+    handleNotification('turn/started', { threadId: 'workflow-worker', turn: { id: 'worker-turn', status: 'inProgress', items: [] } });
+    for (let index = 0; index < 500; index += 1) handleNotification('item/agentMessage/delta', { threadId: 'workflow-worker', turnId: 'worker-turn', itemId: 'worker-output', delta: 'Large worker output '.repeat(50) });
+    const after = state.activity.length;
+    handleServerRequest({ id: 998, method: 'item/commandExecution/requestApproval', params: { threadId: 'workflow-worker', turnId: 'worker-turn', command: 'Review this worker command', cwd: '/workspace/demo' } });
+    return { allocated: state.runtimes.has('workflow-worker'), before, after };
+  });
+  expect(outcome.allocated).toBe(false);
+  expect(outcome.after).toBe(outcome.before);
+  await expect(page.locator('#approval-layer')).toBeVisible();
+  await expect(page.locator('.approval-detail')).toContainText('Review this worker command');
+  await emit(page, 'serverRequest/resolved', { threadId: 'workflow-worker', requestId: 998 });
+  await expect(page.locator('#approval-layer')).toBeHidden();
+  await expect(page.locator('.chat-assistant')).toHaveCount(18);
+  expect(errors).toEqual([]);
+});
+
 async function seedAgents(page) {
   await page.evaluate(() => {
     const agent = (id, parentThreadId, agentNickname, agentRole, canAcceptDirectInput = true) => ({
@@ -241,6 +418,82 @@ async function seedAgents(page) {
     ] }];
   });
 }
+
+
+
+
+
+
+
+
+test('error notifications stay readable, selectable and copyable in Chat and modal dialogs', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const message = 'thread not loaded: unavailable-thread\nDetails: ' + 'Long error detail / '.repeat(100);
+  for (const mode of ['chat', 'modal']) {
+    await page.setViewportSize({ width: mode === 'chat' ? 1360 : 390, height: mode === 'chat' ? 900 : 640 });
+    if (mode === 'modal') {
+      await page.locator('#settings-button').click();
+      await expect(page.locator('#settings-title')).toBeVisible();
+    }
+    await page.evaluate(message => toast(message, 'error'), message);
+    const notification = page.locator('.toast.error');
+    const text = notification.locator('.toast-message');
+    await expect(text).toHaveText(message);
+    await text.dblclick({ position: { x: 10, y: 8 } });
+    expect(await page.evaluate(() => getSelection().toString())).not.toBe('');
+    await page.keyboard.press('Control+C');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await page.evaluate(() => getSelection().toString()));
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await notification.getByRole('button', { name: 'Copy message', exact: true }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(message);
+    const bounds = await notification.boundingBox();
+    const viewport = page.viewportSize();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height);
+    await page.screenshot({ path: testInfo.outputPath(`copyable-error-${mode}.png`) });
+    if (mode === 'chat') {
+      await page.waitForTimeout(4400);
+      await expect(notification).toBeVisible();
+    }
+    if (mode === 'modal') {
+      await page.locator('.settings-heading [data-close-dialog]').click();
+      await expect(page.locator('#toast-root .toast.error')).toBeVisible();
+    }
+    await notification.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+    await expect(notification).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('normal sessions exclude blueprint bindings from listings, hidden pages and project deletion', async ({ page }) => {
+  const errors = await setup(page);
+  await page.evaluate(async () => {
+    mockBackend.workflow = { blueprints: [], bindings: { b: 'design' } };
+    const row = id => ({ id, name: id === 'a' ? 'Blueprint: just an ordinary name' : 'Not named like a blueprint', cwd: '/workspace/demo', updatedAt: 1 });
+    window.mockListPages = { first: { data: [row('b')], nextCursor: 'next' }, next: { data: [row('a')] } };
+    window.mockDirectoryThreads = [row('a'), row('b')];
+    await refreshThreads();
+  });
+  await expect(page.locator('[data-thread-id="a"]')).toBeVisible();
+  await expect(page.locator('[data-thread-id="b"]')).toHaveCount(0);
+  await expect(page.locator('#thread-list')).toContainText('Blueprint: just an ordinary name');
+  await page.evaluate(() => deleteProjectSessions('/workspace/demo', 'demo'));
+  await expect(page.locator('.bulk-delete-row')).toHaveCount(1);
+  await expect(page.locator('.bulk-delete-row input')).toHaveValue('a');
+  expect(await page.evaluate(() => mockSocket.requests.some(request => request.method === 'workflow' && request.params.request.action === 'bindings' && request.params.request.thread_ids.includes('b')))).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+
+
+
+
+
+
+
 
 test('preferences distinguish saved revisions from loaded values and preserve scope when editing', async ({ page }) => {
   const errors = await setup(page);
@@ -1503,6 +1756,55 @@ test('ask command prefills the child composer, supports retry, and never submits
   await expect(page.locator('#question-pane')).toBeHidden();
 });
 
+
+test('committed rewind removes stale messages even when reloading fails and retries without another revert', async ({ page }) => {
+  await setup(page);
+  await page.locator('[data-entry="user-16"] [data-history-action="rewind"]').click();
+  await page.evaluate(() => { window.mockErrors = { 'thread/resume': 'Reload temporarily unavailable' }; });
+  await page.locator('#history-form [type="submit"]').click();
+  await expect(page.locator('#history-error')).toContainText('History was rewound');
+  await expect(page.locator('#history-form [type="submit"]')).toHaveText('Retry loading');
+  await expect(page.locator('[data-entry="user-16"]')).toHaveCount(0);
+  await expect(page.locator('[data-entry="user-17"]')).toHaveCount(0);
+  await expect(page.locator('.chat-assistant')).toHaveCount(16);
+  await expect(page.locator('#composer-input')).toHaveValue('Question 16: inspect this implementation.');
+  await page.evaluate(() => { window.mockErrors = {}; });
+  await page.locator('#history-form [type="submit"]').click();
+  await expect(page.locator('#history-form')).toHaveCount(0);
+  await expect(page.locator('.chat-assistant')).toHaveCount(16);
+  expect(await page.evaluate(() => mockSocket.requests.filter(request => request.method === 'thread/revert'))).toHaveLength(1);
+});
+
+test('same-session reload discards obsolete hydration pages and queued work without corrupting fresh activity', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    window.mockHonorItemsView = true;
+    window.mockHoldMethods = ['thread/items/list'];
+    await openThread('a');
+    requestTurnHydration('history-17', 100);
+    requestTurnHydration('history-16', 100);
+    requestTurnHydration('history-15', 100);
+  });
+  await expect.poll(() => page.evaluate(() => mockSocket.held.filter(request => request.method === 'thread/items/list').length)).toBe(2);
+  await page.evaluate(async () => {
+    window.oldSnapshotRequests = [...mockSocket.held];
+    await openThread('a');
+    window.mockHoldMethods = [];
+    const request = oldSnapshotRequests.find(request => request.params.turnId === 'history-17');
+    mockSocket.reply(request, { data: [{ turnId: 'history-17', item: { id: 'stale-page-message', type: 'userMessage', content: [{ type: 'text', text: 'Obsolete snapshot' }] } }], nextCursor: 'obsolete-items-page' });
+  });
+  await expect.poll(() => page.evaluate(() => runtimeFor().turnHydration.get('history-17'))).toBe('full');
+  await page.evaluate(() => {
+    const request = oldSnapshotRequests.find(request => request.params.turnId === 'history-16');
+    mockSocket.reply(request, null, { code: -32600, message: 'Obsolete history error' });
+  });
+  await expect.poll(() => page.evaluate(() => state.turnHydrationActive)).toBe(0);
+  expect(await page.evaluate(() => mockSocket.requests.some(request => request.params?.cursor === 'obsolete-items-page'))).toBe(false);
+  expect(await page.evaluate(() => runtimeFor().turnHydration.get('history-16'))).toBe('full');
+  await expect(page.locator('[data-entry="stale-page-message"]')).toHaveCount(0);
+  await expect(page.locator('[data-entry="assistant-17"]')).toContainText('Response 17');
+});
+
 test('rewind reverts in place, supports retries and restores the selected prompt', async ({ page }) => {
   await setup(page);
   await page.evaluate(() => { window.mockErrors = { 'thread/revert': 'Revert failed for test' }; });
@@ -2022,8 +2324,9 @@ test('stale session resumes release their subscriptions without replacing the la
   await page.evaluate(() => {
     window.mockHoldMethods = ['thread/resume'];
     void openThread('b');
-    void openThread('c');
   });
+  await expect.poll(() => page.evaluate(() => mockSocket.held.filter(request => request.method === 'thread/resume').length)).toBe(1);
+  await page.evaluate(() => { void openThread('c'); });
   await expect.poll(() => page.evaluate(() => mockSocket.held.filter(request => request.method === 'thread/resume').length)).toBe(2);
   await page.evaluate(() => mockSocket.reply(mockSocket.held[0], {
     thread: { id: 'b', name: 'Session b', cwd: '/workspace/demo' },
@@ -2848,6 +3151,72 @@ test('approval state clears when the server resolves a request elsewhere', async
   await emit(page, 'serverRequest/resolved', { requestId: 'approval-1' });
   await expect(page.locator('#approval-layer')).toBeHidden();
   await expect(page.locator('#run-state-label')).toHaveText('Working');
+});
+
+test('long approval details scroll while all decision buttons stay visible across viewport sizes', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  const command = `printf '${'very_long_argument_'.repeat(1000)}'\n${'printf "review this step"\n'.repeat(400)}printf 'END OF COMMAND'`;
+  const scenarios = [
+    { width: 1360, height: 900, theme: 'light', method: 'item/commandExecution/requestApproval', action: 'accept', decision: 'accept' },
+    { width: 390, height: 640, theme: 'dark', method: 'item/commandExecution/requestApproval', action: 'decline', decision: 'decline' },
+    { width: 844, height: 320, theme: 'light', method: 'execCommandApproval', action: 'acceptForSession', decision: 'approved_for_session' },
+    { width: 320, height: 320, theme: 'dark', method: 'item/fileChange/requestApproval', action: 'accept', decision: 'accept' },
+    { width: 390, height: 420, theme: 'light', method: 'unsupported/approval', action: 'reject' },
+  ];
+  for (const [index, scenario] of scenarios.entries()) {
+    await test.step(`${scenario.method} in ${scenario.width} × ${scenario.height}`, async () => {
+      await page.setViewportSize({ width: scenario.width, height: scenario.height });
+      const id = `long-approval-${index}`;
+      await page.evaluate(({ scenario, id, command }) => {
+        document.documentElement.dataset.theme = scenario.theme;
+        const params = { threadId: 'a', turnId: 'live', cwd: `/workspace/${'nested_directory/'.repeat(100)}` };
+        if (scenario.method.includes('commandExecution') || scenario.method === 'execCommandApproval') params.command = command;
+        else params.changes = [{ path: 'src/example.txt', diff: command }];
+        mockSocket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, method: scenario.method, params }) }));
+      }, { scenario, id, command });
+      const root = page.locator('#approval-layer');
+      await expect(root).toBeVisible();
+      expect(await root.evaluate(element => element.matches(':modal'))).toBe(true);
+      const details = page.getByRole('region', { name: 'Approval details' });
+      expect(await details.evaluate(element => element.scrollHeight > element.clientHeight && element.clientHeight > 0)).toBe(true);
+      if (scenario.method.includes('commandExecution') || scenario.method === 'execCommandApproval') expect(await root.locator('.approval-code').textContent()).toBe(command);
+      for (const button of await root.locator('[data-approval]').all()) {
+        const bounds = await button.boundingBox();
+        expect(bounds.x).toBeGreaterThanOrEqual(0);
+        expect(bounds.y).toBeGreaterThanOrEqual(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(scenario.width);
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(scenario.height);
+      }
+      await details.focus();
+      await page.keyboard.press('End');
+      await expect.poll(() => details.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+      const actions = await root.locator('.approval-actions').boundingBox();
+      expect(actions.y + actions.height).toBeLessThanOrEqual(scenario.height);
+      await page.screenshot({ path: testInfo.outputPath(`long-approval-${scenario.width}-${scenario.height}.png`) });
+      await root.locator(`[data-approval="${scenario.action}"]`).click();
+      await expect(root).toBeHidden();
+      const response = await page.evaluate(id => mockSocket.requests.find(request => request.id === id && (request.result || request.error)), id);
+      if (scenario.decision) expect(response.result).toEqual({ decision: scenario.decision });
+      else expect(response.error.code).toBe(-32000);
+    });
+  }
+  expect(errors).toEqual([]);
+});
+
+
+test('approval appears above another modal and Escape does not dismiss either decision or underlying settings', async ({ page }) => {
+  const errors = await setup(page);
+  await page.locator('#settings-button').click();
+  await expect(page.locator('#settings-title')).toHaveText('Settings');
+  await page.evaluate(() => mockSocket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: 'modal-approval', method: 'item/commandExecution/requestApproval', params: { threadId: 'a', command: 'npm run check' } }) })));
+  await expect(page.locator('#approval-layer')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#approval-layer')).toBeVisible();
+  await page.locator('#approval-layer [data-approval="decline"]').click();
+  await expect(page.locator('#approval-layer')).toBeHidden();
+  await expect(page.locator('#settings-title')).toBeVisible();
+  await page.locator('.settings-heading [data-close-dialog]').click();
+  expect(errors).toEqual([]);
 });
 
 test('one work disclosure contains commentary and nested tools, with final answer outside', async ({ page }, testInfo) => {

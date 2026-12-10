@@ -1,0 +1,119 @@
+{
+  "status": "completed_standalone_ordinary_codex_run",
+  "evidence_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-ordinary-codex-supplement-014730",
+  "model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "benchmark": "SWE-bench Pro V2 HARD-51",
+  "instance_id": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+  "baseline_only": true,
+  "prompt_identical_to_historical_blueprint_trial": true,
+  "budgets": {
+    "reported_tokens": 8000000,
+    "wall_seconds": 7200,
+    "context_window": 500000,
+    "usable_context_window": 475000,
+    "auto_compact_limit": 400000
+  },
+  "result": {
+    "termination": "model_natural_completion",
+    "elapsed_to_freeze_seconds": 1492.8260748479806,
+    "f2p_passed": 10,
+    "f2p_total": 11,
+    "p2p_passed": 53,
+    "p2p_total": 53,
+    "total_required_passed": 63,
+    "total_required": 64,
+    "resolved": false,
+    "failed_test": "TestParseMARCBinary::test_binary[ithaca_two_856u.mrc]",
+    "failed_behavior": {
+      "field": "publishers",
+      "expected": "[s.n.]",
+      "actual": "[s.n."
+    },
+    "candidate_patch_sha256": "b7e8f189e26458b04c7686a8dcfab8fdd0b0e8b5ae2269c584cbbdde981ffbc7"
+  },
+  "organization": {
+    "native_delegation_enabled": true,
+    "native_version": "v1",
+    "max_concurrent_children": 2,
+    "max_depth": 1,
+    "actual_root_agents": 1,
+    "actual_child_agents": 0,
+    "actual_function_calls": 100,
+    "all_calls_use_default_sandbox": true,
+    "progress_guard_warnings": 1,
+    "progress_guard_stops": 0,
+    "blueprint_model_calls": 0
+  },
+  "usage": {
+    "unique_reported_responses": 73,
+    "input_tokens": 6603939,
+    "cached_input_tokens": 6449920,
+    "uncached_input_tokens": 154019,
+    "output_tokens": 83283,
+    "total_reported_tokens": 6687222,
+    "preflight_reported_tokens": 48,
+    "known_total_with_preflight": 6687270
+  },
+  "leakage_review": {
+    "runtime_reference_access_found": false,
+    "command_scan_flags": 0,
+    "full_tool_call_record": "pro/full-tool-call-audit.json",
+    "actual_restricted_profile_verified": true,
+    "sandbox_replay_from_actual_baseline_directory_passed": true,
+    "sandbox_replay_is_historical_syscall_trace": false,
+    "reference_gold_unreadable_in_replay": true,
+    "previous_blueprint_unreadable_in_replay": true,
+    "hidden_grading_copy_unreadable_in_replay": true,
+    "external_https_blocked_in_replay": true,
+    "git_history_unavailable": true,
+    "original_repository_test_expectations_were_read": true,
+    "those_expectations_were_permitted_public_inputs": true,
+    "fresh_root_without_forked_history": true,
+    "initial_implementation_files_match_unfixed_original": true,
+    "training_data_contamination_excluded": false,
+    "fixture_example": {
+      "public_initial_publishers": [
+        "[s.n."
+      ],
+      "public_candidate_fixture_unchanged": true,
+      "held_out_grading_publishers": [
+        "[s.n.]"
+      ],
+      "agent_still_failed_corrected_expectation": true,
+      "evidence": "pro/fixture-provenance-audit.json"
+    },
+    "limits": "No evidence of runtime reference access was found in the 100 recorded calls and isolation checks. These records cannot establish that a public benchmark was absent from model training data."
+  },
+  "historical_blueprint": {
+    "evidence_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261202-pro-matched-recovery-151226",
+    "f2p_passed": 11,
+    "f2p_total": 11,
+    "p2p_passed": 49,
+    "p2p_total": 53,
+    "resolved": false,
+    "total_reported_tokens": 4632853,
+    "uncached_input_tokens": 275754,
+    "output_tokens": 87275,
+    "elapsed_to_freeze_seconds": 7201.291817981983,
+    "termination": "original_deadline_with_generation_failures"
+  },
+  "comparison": {
+    "controlled_speed_comparison_available": false,
+    "full_delivery_efficiency_score": null,
+    "architecture_winner": null,
+    "reason": "Historical blueprint suffered generation stalls and 504 errors; this standalone arm ran later and chose not to delegate. Neither candidate fully resolved the task."
+  },
+  "verification": {
+    "evidence": "pro/independent-audit.json",
+    "family_usage_matches_native": true,
+    "candidate_hash_stable": true,
+    "same_base_commit": true,
+    "same_backend_binaries": true,
+    "same_prompts": true,
+    "driver_unchanged_during_run": true,
+    "scope_audit_matches": 0,
+    "private_credentials_removed": true,
+    "driver_tests_passed_before_run": 47
+  }
+}

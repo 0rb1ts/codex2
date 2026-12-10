@@ -333,6 +333,18 @@ pub(crate) enum AppEvent {
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
     OpenTaskGraph,
+    BlueprintCommand(String),
+    BlueprintAction {
+        context: crate::app::blueprint::BlueprintContext,
+        action: crate::app::blueprint::BlueprintAction,
+    },
+    BlueprintLoaded {
+        context: crate::app::blueprint::BlueprintContext,
+        request_id: Uuid,
+        request: serde_json::Value,
+        input: Option<crate::app::blueprint::BlueprintInput>,
+        result: Result<serde_json::Value, String>,
+    },
     PreferencesCommand(String),
     EditPreference(serde_json::Value),
     PreferencesLoaded {

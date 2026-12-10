@@ -80,6 +80,8 @@ members = [
     "ext/queue",
     "ext/task-graph",
     "task-graph",
+    "workflow",
+    "ext/workflow",
     "preferences",
     "ext/preferences",
     "ext/skills",
@@ -291,6 +293,8 @@ codex-prompts = { path = "prompts" }
 codex-queue-extension = { path = "ext/queue" }
 codex-task-graph = { path = "task-graph" }
 codex-task-graph-extension = { path = "ext/task-graph" }
+codex-workflow = { path = "workflow" }
+codex-workflow-extension = { path = "ext/workflow" }
 codex-preferences = { path = "preferences" }
 codex-preferences-extension = { path = "ext/preferences" }
 codex-responses-api-proxy = { path = "responses-api-proxy" }

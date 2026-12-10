@@ -492,6 +492,10 @@ fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
 
 #[derive(Clone)]
 pub(crate) struct ThreadRequestProcessor {
+    pub(super) workflow_runtime: Arc<tokio::sync::OnceCell<super::workflow::host::RuntimeTask>>,
+    pub(super) workflow_store: Arc<tokio::sync::OnceCell<codex_workflow::Store>>,
+    pub(super) workflow_subscriptions:
+        Arc<tokio::sync::Mutex<HashMap<ConnectionId, tokio::task::JoinHandle<()>>>>,
     pub(super) auth_manager: Arc<AuthManager>,
     pub(crate) thread_manager: Arc<ThreadManager>,
     pub(super) outgoing: Arc<OutgoingMessageSender>,
@@ -553,6 +557,9 @@ impl ThreadRequestProcessor {
         sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     ) -> Self {
         Self {
+            workflow_runtime: Arc::new(tokio::sync::OnceCell::new()),
+            workflow_store: Arc::new(tokio::sync::OnceCell::new()),
+            workflow_subscriptions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             auth_manager,
             thread_manager,
             outgoing,
@@ -3962,6 +3969,14 @@ impl ThreadRequestProcessor {
     }
 
     pub(crate) async fn connection_closed(&self, connection_id: ConnectionId) {
+        if let Some(task) = self
+            .workflow_subscriptions
+            .lock()
+            .await
+            .remove(&connection_id)
+        {
+            task.abort();
+        }
         let thread_ids = self
             .thread_state_manager
             .remove_connection(connection_id)

@@ -387,8 +387,8 @@ async fn output_selection_is_per_session() {
         (
             4,
             "server",
-            "Warning: truncated output (original token count: 10)\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789",
-            "Warning: truncated output (original token count: 20)\nTotal output lines: 1\n\n01234567890123…13 tokens truncated…67890123456789",
+            "Warning: truncated output (original token count: 10)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789",
+            "Warning: truncated output (original token count: 20)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n01234567890123…13 tokens truncated…67890123456789",
         ),
     ] {
         let mut request = execute_request(

@@ -412,6 +412,10 @@ impl ChatWidget {
             SlashCommand::Graph => {
                 self.app_event_tx.send(AppEvent::OpenTaskGraph);
             }
+            SlashCommand::Blueprint => {
+                self.app_event_tx
+                    .send(AppEvent::BlueprintCommand(String::new()));
+            }
             SlashCommand::Preferences => {
                 self.app_event_tx
                     .send(AppEvent::PreferencesCommand(String::new()));
@@ -897,6 +901,10 @@ impl ChatWidget {
                 self.app_event_tx
                     .send(AppEvent::PreferencesCommand(trimmed.to_string()));
             }
+            SlashCommand::Blueprint => {
+                self.app_event_tx
+                    .send(AppEvent::BlueprintCommand(trimmed.to_string()));
+            }
             SlashCommand::Keymap => match trimmed.to_ascii_lowercase().as_str() {
                 "" => self.open_keymap_picker(),
                 "debug" => {
@@ -1354,6 +1362,7 @@ impl ChatWidget {
             | SlashCommand::Keymap
             | SlashCommand::Agents
             | SlashCommand::Graph
+            | SlashCommand::Blueprint
             | SlashCommand::Preferences
             | SlashCommand::MultiAgents
             | SlashCommand::Permissions

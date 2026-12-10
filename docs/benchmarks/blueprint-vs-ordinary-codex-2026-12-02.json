@@ -1,0 +1,110 @@
+{
+  "status": "infrastructure_interrupted",
+  "valid_performance_comparison": false,
+  "model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "evidence_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261202-pro-matched-ordinary",
+  "benchmark": "SWE-bench Pro V2 HARD-51",
+  "instance_id": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+  "budgets_per_arm": {
+    "reported_tokens": 8000000,
+    "wall_seconds": 7200,
+    "configured_context_window": 500000,
+    "usable_context_window": 475000,
+    "auto_compact_limit": 400000
+  },
+  "prompts": {
+    "identical_common_prefix": true,
+    "common_utf8_bytes": 2587,
+    "designer_suffix_utf8_bytes": 1045,
+    "supervisor_suffix_utf8_bytes": 606,
+    "ordinary_suffix_utf8_bytes": 521,
+    "task_specific_advice_given_to_one_arm": false,
+    "source": "pro/prompts.json"
+  },
+  "blueprint": {
+    "termination": "external_cancel_after_generation_stall",
+    "completed_delivery_score": null,
+    "design_seconds": 198.53346265100117,
+    "task_nodes": 3,
+    "gate_nodes": 1,
+    "actual_worker_concurrency": 1,
+    "completed_task_nodes": 1,
+    "incomplete_task_nodes": 1,
+    "unstarted_task_nodes": 1,
+    "generation_stall_observed_seconds_before_cancel": 1858.41678,
+    "elapsed_to_freeze_seconds": 3105.919315097999,
+    "diagnostic_only_grade": {
+      "f2p_passed": 2,
+      "f2p_total": 11,
+      "p2p_passed": 51,
+      "p2p_total": 53,
+      "not_a_completed_model_run_score": true
+    },
+    "patch_sha256": "1ede914b7fa824db20336ddb3d6296b509018f588a4267e2fa386ceaf7db9f56",
+    "usage": {
+      "responses": 80,
+      "input_tokens": 3807600,
+      "cached_input_tokens": 3582464,
+      "uncached_input_tokens": 225136,
+      "output_tokens": 86002,
+      "reasoning_output_tokens": 46185,
+      "total_reported_tokens": 3893602
+    },
+    "roles": {
+      "designer": {"responses": 14, "total_reported_tokens": 592998},
+      "supervisor": {"responses": 3, "total_reported_tokens": 45114},
+      "field_worker": {"responses": 37, "total_reported_tokens": 2257751},
+      "parse_worker": {"responses": 26, "total_reported_tokens": 997739}
+    }
+  },
+  "ordinary_codex": {
+    "native_delegation_enabled": true,
+    "native_version": "v1",
+    "max_concurrent_children": 2,
+    "max_depth": 1,
+    "termination": "external_interrupt_after_confirmed_upstream_504",
+    "completed_delivery_score": null,
+    "elapsed_to_freeze_seconds": 398.9105416879902,
+    "completed_model_responses": 0,
+    "completed_tool_calls": 0,
+    "spawned_children": 0,
+    "usage_returned": false,
+    "cost_known": false,
+    "diagnostic_only_unmodified_baseline": {
+      "f2p_passed": 0,
+      "f2p_total": 11,
+      "p2p_passed": 53,
+      "p2p_total": 53
+    },
+    "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "diagnostics": {
+    "startup_generation": {"http_status": 200, "seconds": 7.668, "reported_tokens": 58},
+    "models_endpoint_during_stall": {"http_status": 200, "seconds": 0.03},
+    "ordinary_generation_error": {"http_status": 504, "message": "Upstream request exceeded the total time limit", "retry_announced": "1/5"},
+    "small_generation_check_after_stall": {"error": "TimeoutError", "seconds": 55.082},
+    "known_reported_tokens_including_startup_check": 3893660,
+    "unreported_interrupted_request_costs_possible": true
+  },
+  "scores": {
+    "quality_winner": null,
+    "speedup": null,
+    "token_efficiency": null,
+    "reason": "Both arms were externally interrupted due to generation-service stalls; ordinary Codex received no complete model response."
+  },
+  "verification": {
+    "benchmark_tests_passed": 44,
+    "sandbox_reference_required_tests_passed": 64,
+    "worker_runtime_matches_native_usage": true,
+    "unknown_role_tokens": 0,
+    "candidate_hashes_stable": true,
+    "scope_audit_matches": 0,
+    "ordinary_family_quiescent": true,
+    "test_backend_and_driver_stopped": true,
+    "private_credentials_removed": true,
+    "web_4178_http_status": 200,
+    "production_backends_unchanged": true
+  },
+  "postprocessing_fix": "After model execution and backend shutdown, fixed empty no-response role-group serialization and recomputed metrics only; see postprocessing.json and postprocessing-source/."
+}

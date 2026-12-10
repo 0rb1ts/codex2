@@ -97,6 +97,12 @@ pub(crate) fn thread_extensions(
             ephemeral: config.ephemeral,
         }
     });
+    codex_workflow_extension::install(&mut builder, |config: &Config| {
+        codex_workflow_extension::WorkflowConfig {
+            home: config.codex_home.to_path_buf(),
+            ephemeral: config.ephemeral,
+        }
+    });
     codex_core::install_agent_message_board(&mut builder, thread_manager.clone());
     if let Some(state_db) = state_db {
         codex_goal_extension::install_with_backend(

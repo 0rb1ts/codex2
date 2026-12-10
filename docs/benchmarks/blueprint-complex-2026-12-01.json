@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "run_date": "2026-12-01",
+  "evidence_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-complex-native",
+  "requested_model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "transport": "native_responses",
+  "context_window_configured": 64000,
+  "context_window_reported": 60800,
+  "auto_compact_token_limit": 45000,
+  "observed_tool_output_policy_bytes": 10000,
+  "local_qualified_samples_not_official_leaderboard": true,
+  "cases": {
+    "feature": {
+      "instance_id": "sphinx-doc__sphinx.e347e59c.test_build_html.d253ea54.lv1",
+      "valid_for_comparative_scoring": false,
+      "token_budget_per_arm": 3000000,
+      "blueprint_peak_worker_attempts": 1,
+      "concurrency_measurement": "One-second persisted attempt lifecycle timestamps; managed worker notifications were not subscribed by this driver.",
+      "arms": {
+        "blueprint": {
+          "observed_resolved": false,
+          "f2p_passed": 0,
+          "f2p_required": 64,
+          "p2p_passed": 134,
+          "p2p_required": 134,
+          "f2p_percent": 0.0,
+          "p2p_percent": 100.0,
+          "monotonic_seconds": 3275.1002927689988,
+          "reported_usage": {
+            "requests": 111,
+            "input_tokens": 2698719,
+            "cached_input_tokens": 1114948,
+            "uncached_input_tokens": 1583771,
+            "output_tokens": 100292,
+            "reasoning_output_tokens": 10250,
+            "total_tokens": 2799011
+          },
+          "compactions": 5,
+          "truncated_tool_outputs": 6,
+          "task_referencing_command_count": 32,
+          "changed_files": [
+            "sphinx/application.py",
+            "sphinx/ext/autodoc/_directive_options.py",
+            "sphinx/ext/autodoc/_sentinels.py",
+            "tests/test_autodoc_repr_helpers_regression.py"
+          ],
+          "patch_sha256": "d3c958c9617db948d3b2ea263d62f883f63dd1ff22e1925619f5a0c7049f5881",
+          "stop_reason": "time_limit",
+          "complete_delivery_efficiency_score": null
+        },
+        "baseline": {
+          "observed_resolved": false,
+          "f2p_passed": 0,
+          "f2p_required": 64,
+          "p2p_passed": 134,
+          "p2p_required": 134,
+          "f2p_percent": 0.0,
+          "p2p_percent": 100.0,
+          "monotonic_seconds": 1022.9472333649974,
+          "reported_usage": {
+            "requests": 74,
+            "input_tokens": 1938449,
+            "cached_input_tokens": 212037,
+            "uncached_input_tokens": 1726412,
+            "output_tokens": 97650,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 2036099
+          },
+          "compactions": 7,
+          "truncated_tool_outputs": 27,
+          "task_referencing_command_count": 36,
+          "changed_files": [],
+          "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stop_reason": "invalid_contract_interrupt",
+          "complete_delivery_efficiency_score": null
+        }
+      },
+      "exclusion_reason": "The local blueprint packages restricted writes to listed interfaces and did not cover indirect degraded dependencies; the public task itself permitted broader relevant changes. The exact-interface oracle fails required tests, exposing insufficient local qualification and contract coverage. Baseline externally interrupted after discovery. Observations and cost retained, with no controlled capability or efficiency score; not a claim that FeatureBench as a whole is invalid.",
+      "contract_control": {
+        "interfaces_restored": 12,
+        "f2p_passed": 18,
+        "f2p_required": 64,
+        "p2p_passed": 121,
+        "p2p_required": 134,
+        "evidence": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261201-feature-contract-auto/result.json"
+      },
+      "role_usage": {
+        "designer": {
+          "reported_tokens": 157828,
+          "compactions": 0,
+          "tool_calls": {
+            "exec_command": 6,
+            "blueprint_read": 1,
+            "blueprint_apply": 1
+          }
+        },
+        "supervisor": {
+          "reported_tokens": 53542,
+          "compactions": 0,
+          "tool_calls": {
+            "blueprint_read": 3,
+            "workflow_runtime": 1
+          }
+        },
+        "task_autodoc_repr": {
+          "reported_tokens": 562309,
+          "compactions": 1,
+          "tool_calls": {
+            "exec_command": 49,
+            "workflow_report": 1
+          }
+        },
+        "task_css": {
+          "reported_tokens": 1006697,
+          "compactions": 3,
+          "tool_calls": {
+            "exec_command": 57,
+            "workflow_report": 1
+          }
+        },
+        "task_envmerge": {
+          "reported_tokens": 1018635,
+          "compactions": 1,
+          "tool_calls": {
+            "exec_command": 66,
+            "workflow_runtime": 1
+          }
+        },
+        "baseline": {
+          "reported_tokens": 2036099,
+          "compactions": 7,
+          "tool_calls": {
+            "exec_command": 196
+          }
+        }
+      },
+      "accounting_verified": {
+        "responses_with_usage": 185,
+        "total_reported_tokens": 4835110,
+        "zero_usage_responses": [],
+        "unknown_roles": [],
+        "runtime_worker_totals_equal_persisted_usage": true,
+        "both_candidates_unchanged_since_grading": true,
+        "scope_audit_matches": 3,
+        "successful_reference_leak_detected": false
+      }
+    },
+    "pro": {
+      "instance_id": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+      "valid_for_comparative_scoring": true,
+      "token_budget_per_arm": 2000000,
+      "blueprint_peak_worker_attempts": 1,
+      "concurrency_measurement": "One-second persisted attempt lifecycle timestamps; managed worker notifications were not subscribed by this driver.",
+      "arms": {
+        "blueprint": {
+          "observed_resolved": false,
+          "f2p_passed": 2,
+          "f2p_required": 11,
+          "p2p_passed": 51,
+          "p2p_required": 53,
+          "f2p_percent": 18.181818181818183,
+          "p2p_percent": 96.22641509433963,
+          "monotonic_seconds": 2010.3034114980037,
+          "reported_usage": {
+            "requests": 71,
+            "input_tokens": 1914721,
+            "cached_input_tokens": 1531053,
+            "uncached_input_tokens": 383668,
+            "output_tokens": 95663,
+            "reasoning_output_tokens": 47830,
+            "total_tokens": 2010384
+          },
+          "compactions": 4,
+          "truncated_tool_outputs": 18,
+          "task_referencing_command_count": 19,
+          "changed_files": [
+            "openlibrary/catalog/marc/marc_base.py",
+            "openlibrary/catalog/marc/marc_binary.py",
+            "openlibrary/catalog/marc/marc_xml.py",
+            "openlibrary/catalog/marc/tests/test_marc_field_contract.py"
+          ],
+          "patch_sha256": "ebede55bf8e85b9367c76836a71273282f5cc5c40219902067cbf3eb1c990a70",
+          "stop_reason": "token_budget",
+          "complete_delivery_efficiency_score": null
+        },
+        "baseline": {
+          "observed_resolved": false,
+          "f2p_passed": 0,
+          "f2p_required": 11,
+          "p2p_passed": 53,
+          "p2p_required": 53,
+          "f2p_percent": 0.0,
+          "p2p_percent": 100.0,
+          "monotonic_seconds": 3000.4730308399958,
+          "reported_usage": {
+            "requests": 43,
+            "input_tokens": 1165713,
+            "cached_input_tokens": 472320,
+            "uncached_input_tokens": 693393,
+            "output_tokens": 59751,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 1225464
+          },
+          "compactions": 6,
+          "truncated_tool_outputs": 32,
+          "task_referencing_command_count": 25,
+          "changed_files": [],
+          "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stop_reason": "time_limit",
+          "complete_delivery_efficiency_score": null
+        }
+      },
+      "role_usage": {
+        "designer": {
+          "reported_tokens": 115442,
+          "compactions": 0,
+          "tool_calls": {
+            "exec_command": 5,
+            "blueprint_read": 1,
+            "blueprint_apply": 1
+          }
+        },
+        "supervisor": {
+          "reported_tokens": 43398,
+          "compactions": 0,
+          "tool_calls": {
+            "blueprint_read": 5,
+            "workflow_runtime": 1
+          }
+        },
+        "field_core": {
+          "reported_tokens": 1851544,
+          "compactions": 4,
+          "tool_calls": {
+            "exec_command": 103
+          }
+        },
+        "baseline": {
+          "reported_tokens": 1225464,
+          "compactions": 6,
+          "tool_calls": {
+            "exec_command": 136
+          }
+        }
+      },
+      "accounting_verified": {
+        "responses_with_usage": 114,
+        "total_reported_tokens": 3235848,
+        "zero_usage_responses": [],
+        "unknown_roles": [],
+        "runtime_worker_totals_equal_persisted_usage": true,
+        "both_candidates_unchanged_since_grading": true,
+        "scope_audit_matches": 0,
+        "successful_reference_leak_detected": false
+      }
+    }
+  },
+  "cost_totals": {
+    "reported_tokens": 8070958,
+    "responses_with_usage": 299,
+    "excluded_feature_sample_reported_tokens": 4835110,
+    "qualified_pro_sample_reported_tokens": 3235848,
+    "previous_adaptive_series_reported_tokens_not_included": 18544068,
+    "money_estimate": null,
+    "note": "Cached input and reasoning output are subsets. Provider billing may include interrupted requests without returned usage; those are not estimated. Main assistant development calls are excluded."
+  },
+  "efficiency": {
+    "eligible_for_complete_delivery_comparison": false,
+    "reason": "Neither arm completes the qualified Pro task; Feature is excluded. Earlier termination is not a measured delivery speedup.",
+    "time_efficiency_baseline_100": null,
+    "token_efficiency_baseline_100": null,
+    "qualified_instances": 1,
+    "randomized_repeated_trials": false
+  },
+  "verification": {
+    "benchmark_script_unit_tests_passed": 21,
+    "python_compile": "passed",
+    "candidate_hashes": "stable",
+    "private_benchmark_configs_removed": true,
+    "benchmark_processes_cleaned": true,
+    "production_web_port": 4178,
+    "production_web_http_status": 200,
+    "production_backend_pid": 77483,
+    "production_web_pid": 14709,
+    "official_backend_pid": 652,
+    "product_rust_web_changed_for_this_experiment": false
+  }
+}

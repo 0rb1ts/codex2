@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,33 @@ const DEFAULT_PORT: u16 = 4178;
 const MAX_MESSAGE_SIZE: usize = 128 << 20;
 
 mod usage;
+mod worker_log;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerLogQuery {
+    thread_id: String,
+}
+
+async fn saved_worker_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WorkerLogQuery>,
+) -> Response {
+    if !local_request(&state, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match tokio::task::spawn_blocking(move || {
+        worker_log::read_worker_log(&std::env::temp_dir(), &query.thread_id)
+    })
+    .await
+    {
+        Ok(Ok(Some(log))) => ([(CACHE_CONTROL, "no-store")], Json(log)).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "No matching external worker log").into_response(),
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -52,6 +80,10 @@ struct WebOptions {
     /// HTTP port (0 tries 4178–4197, then an available port).
     #[arg(long, env = "CODEX_WEB_UI_PORT", default_value_t = 0)]
     port: u16,
+
+    /// Address to bind (default loopback; use 0.0.0.0 for WSL/Windows access).
+    #[arg(long, env = "CODEX_WEB_UI_BIND", default_value = "127.0.0.1")]
+    bind: IpAddr,
 
     /// Existing app-server control socket (defaults to CODEX_HOME/app-server-control/app-server-control.sock).
     #[arg(long, env = "CODEX_APP_SERVER_SOCKET", value_name = "PATH")]
@@ -247,7 +279,7 @@ struct DirectoryQuery {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = WebOptions::parse();
-    let listener = bind_listener(options.port).await?;
+    let listener = bind_listener(options.port, options.bind).await?;
     let address = listener.local_addr()?;
     let home = find_codex_home()?;
     let socket_path = options.socket.unwrap_or_else(|| {
@@ -287,6 +319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", get(health))
         .route("/api/directories", get(list_directories))
         .route("/api/session-usage", get(saved_usage))
+        .route("/api/worker-log", get(saved_worker_log))
         .route(
             "/api/branches",
             get(list_branches).post(save_branch).delete(delete_branch),
@@ -302,20 +335,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn bind_listener(port: u16) -> std::io::Result<TcpListener> {
+async fn bind_listener(port: u16, bind: IpAddr) -> std::io::Result<TcpListener> {
     if port != 0 {
-        return TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        return TcpListener::bind(SocketAddr::new(bind, port)).await;
     }
 
     for candidate in DEFAULT_PORT..DEFAULT_PORT.saturating_add(20) {
-        match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], candidate))).await {
+        match TcpListener::bind(SocketAddr::new(bind, candidate)).await {
             Ok(listener) => return Ok(listener),
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
             Err(error) => return Err(error),
         }
     }
 
-    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await
+    TcpListener::bind(SocketAddr::new(bind, 0)).await
 }
 
 fn asset_version() -> &'static str {

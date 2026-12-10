@@ -2,6 +2,7 @@
 
 use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_head_tail_buffer::format_output_omission_marker;
+use codex_utils_output_truncation::TRUNCATED_OUTPUT_HINT;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::formatted_truncate_text;
@@ -52,12 +53,19 @@ impl CapturedStream {
             format!("{marker}\n")
         };
         if policy.is_none_or(|policy| self.text.len() <= policy.byte_budget()) {
+            let hint = if policy.is_some() {
+                format!("{TRUNCATED_OUTPUT_HINT}\n")
+            } else {
+                String::new()
+            };
             if notice.is_empty() {
-                return truncated;
+                return format!("{hint}{truncated}");
             }
-            return format!("{notice}{truncated}");
+            return format!("{hint}{notice}{truncated}");
         }
         let tokens = original_tokens.unwrap_or_else(|| approx_token_count(&self.text));
-        format!("Warning: truncated output (original token count: {tokens})\n{notice}\n{truncated}")
+        format!(
+            "Warning: truncated output (original token count: {tokens})\n{TRUNCATED_OUTPUT_HINT}\n{notice}\n{truncated}"
+        )
     }
 }

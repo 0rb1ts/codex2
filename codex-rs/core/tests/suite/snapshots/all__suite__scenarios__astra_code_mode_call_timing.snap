@@ -99,6 +99,7 @@ Scenario: Astra reads code-mode timings and the collector notice even at zero to
     Wall time <DURATION> seconds (code-mode <DURATION> seconds; overhead <DURATION> seconds)
     Output:
      | Warning: truncated output (original token count: 262145)
+     | Use Bash to read omitted sections in smaller chunks.
     Total output lines: 2
 
     …262145 tokens truncated… | [Code Mode session output limit reached: omitted 1048581 text bytes; discarded 0 text segments, 0 images, 0 audio items]
@@ -118,6 +119,7 @@ Scenario: Astra reads code-mode timings and the collector notice even at zero to
     Wall time <DURATION> seconds (code-mode <DURATION> seconds; overhead <DURATION> seconds)
     Output:
      | Warning: truncated output (original token count: 262145)
+     | Use Bash to read omitted sections in smaller chunks.
     Total output lines: 4
 
     before

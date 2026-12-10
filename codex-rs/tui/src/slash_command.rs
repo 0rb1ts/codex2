@@ -48,6 +48,8 @@ pub enum SlashCommand {
     Goal,
     Agents,
     Graph,
+    #[strum(to_string = "blueprint", serialize = "workflow")]
+    Blueprint,
     Side,
     Btw,
     Copy,
@@ -146,6 +148,7 @@ impl SlashCommand {
             SlashCommand::Goal => "set or view the goal for a long-running task",
             SlashCommand::Agents => "open the agent command center",
             SlashCommand::Graph => "browse the task graph and node details",
+            SlashCommand::Blueprint => "browse and edit project blueprints",
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => {
                 "start a side conversation in an ephemeral fork"
@@ -180,6 +183,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::Review
+                | SlashCommand::Blueprint
                 | SlashCommand::Preferences
                 | SlashCommand::Model
                 | SlashCommand::Permissions
@@ -212,6 +216,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::Copy
+                | SlashCommand::Blueprint
                 | SlashCommand::Preferences
                 | SlashCommand::Agents
                 | SlashCommand::Graph
@@ -239,6 +244,7 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::New
+                | SlashCommand::Blueprint
                 | SlashCommand::Preferences
                 | SlashCommand::Clear
                 | SlashCommand::Resume
@@ -323,6 +329,7 @@ impl SlashCommand {
             SlashCommand::Agents
             | SlashCommand::MultiAgents
             | SlashCommand::Graph
+            | SlashCommand::Blueprint
             | SlashCommand::Preferences => true,
             SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => false,
         }
@@ -371,6 +378,18 @@ mod tests {
     #[test]
     fn clean_alias_parses_to_stop_command() {
         assert_eq!(SlashCommand::from_str("clean"), Ok(SlashCommand::Stop));
+    }
+
+    #[test]
+    fn blueprint_command_and_workflow_alias_support_project_browsing() {
+        assert_eq!(SlashCommand::Blueprint.command(), "blueprint");
+        for name in ["blueprint", "workflow"] {
+            assert_eq!(SlashCommand::from_str(name), Ok(SlashCommand::Blueprint));
+        }
+        assert!(SlashCommand::Blueprint.available_during_task());
+        assert!(SlashCommand::Blueprint.available_when_thread_unavailable());
+        assert!(SlashCommand::Blueprint.available_in_side_conversation());
+        assert!(SlashCommand::Blueprint.supports_inline_args());
     }
 
     #[test]

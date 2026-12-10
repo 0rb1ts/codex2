@@ -801,6 +801,11 @@ client_request_definitions! {
         serialization: global("user-preferences"),
         response: v2::PreferencesResponse,
     },
+    Workflow => "workflow" {
+        params: v2::WorkflowParams,
+        serialization: global("workflow"),
+        response: v2::WorkflowResponse,
+    },
     ThreadList => "thread/list" {
         params: v2::ThreadListParams,
         inspect_params: true,
@@ -2040,6 +2045,7 @@ server_notification_definitions! {
     ThreadSectionChanged => "thread/section/changed" (v2::ThreadSectionChangedNotification),
     ThreadAttachmentUpdated => "thread/attachment/updated" (v2::ThreadAttachmentUpdatedNotification),
     ThreadGoalUpdated => "thread/goal/updated" (v2::ThreadGoalUpdatedNotification),
+    WorkflowUpdated => "workflow/updated" (v2::WorkflowUpdatedNotification),
     #[experimental("thread/prediction/updated")]
     ThreadPredictionUpdated => "thread/prediction/updated" (v2::ThreadPredictionUpdatedNotification),
     ThreadGoalCleared => "thread/goal/cleared" (v2::ThreadGoalClearedNotification),

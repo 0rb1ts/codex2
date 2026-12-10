@@ -6538,6 +6538,15 @@
         "mode"
       ],
       "type": "object"
+    },
+    "WorkflowParams": {
+      "properties": {
+        "request": true
+      },
+      "required": [
+        "request"
+      ],
+      "type": "object"
     }
   },
   "description": "Request from the client to the server.",
@@ -7117,6 +7126,30 @@
         "params"
       ],
       "title": "PreferencesRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "workflow"
+          ],
+          "title": "WorkflowRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/WorkflowParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "WorkflowRequest",
       "type": "object"
     },
     {

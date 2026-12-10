@@ -4422,7 +4422,7 @@ text(result.output);
             &custom_tool_output_items(&second_mock.single_request(), "call-1"),
             /*index*/ 1
         ),
-        "Warning: truncated output (original token count: 10)\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
+        "Warning: truncated output (original token count: 10)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
     );
 
     Ok(())
@@ -4671,7 +4671,7 @@ text(result.output);
             &custom_tool_output_items(&second_mock.single_request(), "call-1"),
             /*index*/ 1
         ),
-        "Warning: truncated output (original token count: 10)\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
+        "Warning: truncated output (original token count: 10)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
     );
 
     Ok(())
@@ -5782,7 +5782,7 @@ text("phase 2");
     );
     assert_eq!(
         text_item(&second_items, /*index*/ 1),
-        "Warning: truncated output (original token count: 10)\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
+        "Warning: truncated output (original token count: 10)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\n0123456789…5 tokens truncated…0123456789"
     );
 
     responses::mount_sse_once(
@@ -6503,7 +6503,7 @@ text("token one token two token three token four token five token six token seve
     );
     assert_eq!(
         text_item(&second_items, /*index*/ 1),
-        "Warning: truncated output (original token count: 19)\nTotal output lines: 1\n\ntoken one to…13 tokens truncated… token seven"
+        "Warning: truncated output (original token count: 19)\nUse Bash to read omitted sections in smaller chunks.\nTotal output lines: 1\n\ntoken one to…13 tokens truncated… token seven"
     );
 
     Ok(())

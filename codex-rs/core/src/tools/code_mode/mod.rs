@@ -558,6 +558,7 @@ mod tests {
             vec![FunctionCallOutputContentItem::InputText {
                 text: concat!(
                     "Warning: truncated output (original token count: 10)\n",
+                    "Use Bash to read omitted sections in smaller chunks.\n",
                     "Total output lines: 1\n\n",
                     "0123456789…5 tokens truncated…0123456789"
                 )

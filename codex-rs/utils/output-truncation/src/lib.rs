@@ -15,6 +15,8 @@ use codex_utils_string::truncate_middle_chars;
 
 pub use codex_protocol::protocol::TruncationPolicy;
 
+pub const TRUNCATED_OUTPUT_HINT: &str = "Use Bash to read omitted sections in smaller chunks.";
+
 /// Adds the existing 20% allowance for serialization and headers.
 /// Saved history budgets already include this allowance.
 pub fn with_serialization_allowance(policy: TruncationPolicy) -> TruncationPolicy {
@@ -37,7 +39,7 @@ fn format_truncated_text(
     let original_token_count = approx_token_count(content);
     let total_lines = content.lines().count();
     let header = format!(
-        "Warning: truncated output (original token count: {original_token_count})\nTotal output lines: {total_lines}\n\n"
+        "Warning: truncated output (original token count: {original_token_count})\n{TRUNCATED_OUTPUT_HINT}\nTotal output lines: {total_lines}\n\n"
     );
     let (snippet, edit) = truncate_text_with_plan(content, policy);
     if let Some(edit) = edit {

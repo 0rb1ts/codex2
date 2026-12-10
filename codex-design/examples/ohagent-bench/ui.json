@@ -1,0 +1,41 @@
+{
+  "panels": [
+    {"id":"request","type":"form","title":"Run historical-source benchmark","fields":[
+      {"name":"runMode","type":"text","label":"Run mode · case / repo (empty = infer from scanRepo)","value":""},
+      {"name":"suite","type":"text","label":"Suite · all / standard / holdout","value":"all"},
+      {"name":"maxCases","type":"number","label":"Maximum cases · 15 standard + 21 holdout","value":36},
+      {"name":"concurrency","type":"number","label":"Parallel cases · 1–4","value":4},
+      {"name":"mode","type":"text","label":"Investigation mode · saturn / fast / balanced","value":"saturn"},
+      {"name":"model","type":"text","label":"Investigator model","value":"deepseek-v4.1-flash"},
+      {"name":"kb","type":"text","label":"KB mode · off / history / oracle / fix","value":"off"},
+      {"name":"kbSince","type":"text","label":"KB since · optional YYYY-MM-DD","value":""},
+      {"name":"kbMaxCommits","type":"number","label":"KB max commits per case","value":3000},
+      {"name":"fixRepo","type":"text","label":"kb=fix · full repository path","value":""},
+      {"name":"fixCommit","type":"text","label":"kb=fix · repair commit (single case)","value":""},
+      {"name":"fixSnapshot","type":"text","label":"kb=fix · target snapshot (default task head)","value":""},
+      {"name":"scanRepo","type":"text","label":"Repo scan · full repository path","value":""},
+      {"name":"scanRevision","type":"text","label":"Repo scan · revision (tag or commit)","value":"HEAD"},
+      {"name":"scanPaths","type":"text","label":"Repo scan · optional comma-separated file paths","value":""},
+      {"name":"scanMaxRegions","type":"number","label":"Repo scan · max regions","value":24},
+      {"name":"scanMaxFiles","type":"number","label":"Repo scan · max candidate files","value":200},
+      {"name":"scanMaxInvestigators","type":"number","label":"Repo scan · investigators per region","value":2},
+      {"name":"scanMaxRegionsPerFile","type":"number","label":"Repo scan · max regions per file","value":3},
+      {"name":"scanMaxSteps","type":"number","label":"Repo scan · max investigator steps per region","value":40},
+      {"name":"scanMinPriority","type":"number","label":"Repo scan · minimum region priority","value":0},
+      {"name":"scanContextRefs","type":"number","label":"Repo scan · caller references per region","value":3},
+      {"name":"scanContextLines","type":"number","label":"Repo scan · lines around each caller reference","value":10}
+    ],"submitLabel":"Run benchmark"},
+    {"id":"statistics","type":"metrics","title":"Benchmark progress","source":"stats"},
+    {"id":"report","type":"document","title":"Results and methodology","source":"report"},
+    {"id":"scores","type":"table","title":"Suite scores","source":"scores","columns":["Suite","Score","Location","Commit","CWE"]},
+    {"id":"findings","type":"table","title":"Repository scan findings","source":"findings","columns":["Severity","Region","File","Line","Commits","CWEs","Confidence","Reason","Status"]},
+    {"id":"cases","type":"table","title":"Case-by-case progress and scores","source":"cases","columns":["Case","Suite","File","Region","Stage","Seconds","Tokens","Score"]},
+    {"id":"artifacts","type":"table","title":"Saved evidence and reports","source":"artifacts","columns":["name","path"]},
+    {"id":"activity","type":"logs","title":"Execution activity"}
+  ],
+  "preview": {
+    "stats":{"Cases":36,"Completed":0,"Failed":0,"Billed tokens":0},
+    "report":"# OpenHarmony vulnerability benchmark\n\n36 historical-source cases: 15 standard and 21 holdout. This page is the **workflow template**; choose **New run** to start an isolated instance in a working directory. The default `saturn` mode ranks the surface for free, audits a diversified function shortlist, runs ohagent's bounded investigator, verifies candidates adversarially, and traces the introducing commit with **deepseek-v4.1-flash**.\n\n`kb=history` adds ancestor-only repair patterns and remains scoreable. `kb=oracle` exposes the target repair metadata for diagnosis and is explicitly not scored. Open **Workflow** while a run is selected to inspect that instance's per-case stages, candidates, KB entries and history evidence. The template graph stays unchanged; each run has its own graph, checkpoints, cache and `results/<runId>` directory.\n\nScoring: location 5 → introducing commit 4 → CWE 1. Expected answers remain outside the worker workspace except in oracle mode.\n\nPrepare the execution directory using prepare.mjs before Run. Preview makes no model request.",
+    "cases":[{"Case":"c001","Suite":"standard","File":"historical target file","Stage":"queued","Seconds":0,"Tokens":0,"Score":"pending"}]
+  }
+}

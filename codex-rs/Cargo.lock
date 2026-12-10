@@ -2145,6 +2145,9 @@ dependencies = [
  "codex-web-search-extension",
  "codex-websocket-auth",
  "codex-windows-sandbox",
+ "codex-workflow",
+ "codex-workflow-extension",
+ "codex-worktree",
  "core_test_support",
  "flate2",
  "futures",
@@ -5752,6 +5755,38 @@ name = "codex-windows-sandbox-test-support"
 version = "0.0.0"
 dependencies = [
  "dirs",
+]
+
+[[package]]
+name = "codex-workflow"
+version = "0.0.0"
+dependencies = [
+ "codex-state",
+ "codex-utils-absolute-path",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "codex-workflow-extension"
+version = "0.0.0"
+dependencies = [
+ "codex-extension-api",
+ "codex-protocol",
+ "codex-tools",
+ "codex-workflow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

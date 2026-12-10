@@ -1,0 +1,337 @@
+{
+  "title": "Blueprint versus ordinary Codex: paired observed retest",
+  "date": "2026-12-03",
+  "root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548",
+  "model": "deepseek-v4.1-flash",
+  "effort": "high",
+  "task": {
+    "instance_id": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+    "base_commit": "d8518f64d954113c9363335eb25201befa2de6f2"
+  },
+  "shared_settings": {
+    "token_budget_per_arm": 8000000,
+    "wall_limit_per_arm_seconds": 7200,
+    "context_window": 500000,
+    "auto_compact_limit": 400000,
+    "blueprint_stage_limits": {
+      "designer_token_subcap": null,
+      "designer_turn_seconds": 7200,
+      "supervisor_turn_seconds": 7200,
+      "all_stages_share_remaining_arm_time_and_tokens": true
+    },
+    "native_agents": {
+      "enabled": true,
+      "version": "v1",
+      "max_concurrent_children": 2,
+      "max_depth": 1,
+      "same_model_effort": true,
+      "all_descendants_in_budget": true,
+      "freeze_before_grading": true
+    },
+    "same_common_prompt_bytes": 2587
+  },
+  "results": {
+    "blueprint": {
+      "grade": {
+        "f2p_passed": 10,
+        "f2p_total": 11,
+        "p2p_passed": 53,
+        "p2p_total": 53,
+        "resolved": false,
+        "failed": [
+          "openlibrary/catalog/marc/tests/test_parse.py::TestParseMARCBinary::test_binary[ithaca_two_856u.mrc]"
+        ]
+      },
+      "wall_seconds": 1920.8068629990157,
+      "reported_usage": {
+        "input_tokens": 7881619,
+        "output_tokens": 120127,
+        "total_tokens": 8001746,
+        "cached_input_tokens": 7555584,
+        "reasoning_output_tokens": 0,
+        "uncached_input_tokens": 326035
+      },
+      "unique_usage_responses": 138,
+      "total_requests": 140,
+      "mean_input_per_response": 57113.18115942029,
+      "request_seconds_sum": 1844.4301232359721,
+      "request_interval_union_seconds": 1838.84,
+      "headers_seconds_sum": 1419.6864180109696,
+      "headers_seconds_median": 9.997057091008173,
+      "request_seconds_median": 10.480608743004268,
+      "request_seconds_max": 46.23179277998861,
+      "request_seconds_p95": 31.37093881898909,
+      "http_status_counts": {
+        "200": 139,
+        "None": 1
+      },
+      "unknown_cost_requests": [
+        {
+          "request_id": 111,
+          "response_id": "resp_3331b34554d741e08a026e39",
+          "http_status": 200,
+          "seconds": 11.494669234001776,
+          "completed": false,
+          "error": "cancelled"
+        },
+        {
+          "request_id": 140,
+          "response_id": null,
+          "http_status": null,
+          "seconds": 1.4488426309835631,
+          "completed": false,
+          "error": "cancelled"
+        }
+      ],
+      "thread_ids": [
+        "01a23a02-97fa-71d3-81c6-e32bfe06bd22",
+        "01a23a02-9a5f-7572-8b0b-94d2031fccba",
+        "01a23a04-dc16-7e61-afc8-68fec0482aea",
+        "01a23a0c-0a4d-7182-83e3-c76e09925ed9",
+        "01a23a1a-1e02-71d1-baa2-0c2a178a491b"
+      ],
+      "stop_reason": "whole_arm_token_budget",
+      "function_calls": 186
+    },
+    "baseline": {
+      "grade": {
+        "f2p_passed": 11,
+        "f2p_total": 11,
+        "p2p_passed": 53,
+        "p2p_total": 53,
+        "resolved": true,
+        "failed": []
+      },
+      "wall_seconds": 1244.660867314,
+      "reported_usage": {
+        "input_tokens": 7967769,
+        "output_tokens": 80797,
+        "total_tokens": 8048566,
+        "cached_input_tokens": 7803904,
+        "reasoning_output_tokens": 0,
+        "uncached_input_tokens": 163865
+      },
+      "unique_usage_responses": 84,
+      "total_requests": 86,
+      "mean_input_per_response": 94854.39285714286,
+      "request_seconds_sum": 1197.36013413209,
+      "request_interval_union_seconds": 1197.36,
+      "headers_seconds_sum": 911.4673153090407,
+      "headers_seconds_median": 10.284215812018374,
+      "request_seconds_median": 10.593400672005373,
+      "request_seconds_max": 54.93130789202405,
+      "request_seconds_p95": 30.63324640499195,
+      "http_status_counts": {
+        "200": 85,
+        "None": 1
+      },
+      "unknown_cost_requests": [
+        {
+          "request_id": 161,
+          "response_id": "resp_c0afd161d48c46b9bb14311a",
+          "http_status": 200,
+          "seconds": 11.473899595002877,
+          "completed": false,
+          "error": "cancelled"
+        },
+        {
+          "request_id": 226,
+          "response_id": null,
+          "http_status": null,
+          "seconds": 0.5062241549894679,
+          "completed": false,
+          "error": "cancelled"
+        }
+      ],
+      "thread_ids": [
+        "01a23a1d-c04b-75f3-b3a3-09ca40de5855"
+      ],
+      "stop_reason": "whole_arm_token_budget",
+      "function_calls": 109
+    }
+  },
+  "blueprint_roles": {
+    "hard/blueprint/designer": {
+      "requests": 7,
+      "input_tokens": 246821,
+      "output_tokens": 10374,
+      "total_tokens": 257195,
+      "cached_input_tokens": 187904,
+      "reasoning_output_tokens": 0,
+      "request_seconds": 131.216,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "request_active_seconds": 131.216,
+      "uncached_input_tokens": 58917
+    },
+    "hard/blueprint/supervisor": {
+      "requests": 3,
+      "input_tokens": 43595,
+      "output_tokens": 481,
+      "total_tokens": 44076,
+      "cached_input_tokens": 26624,
+      "reasoning_output_tokens": 0,
+      "request_seconds": 32.176,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "request_active_seconds": 32.176,
+      "uncached_input_tokens": 16971
+    },
+    "hard/blueprint/field_api": {
+      "requests": 31,
+      "input_tokens": 1773790,
+      "output_tokens": 37976,
+      "total_tokens": 1811766,
+      "cached_input_tokens": 1688064,
+      "reasoning_output_tokens": 0,
+      "request_seconds": 483.737,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "request_active_seconds": 483.737,
+      "uncached_input_tokens": 85726
+    },
+    "hard/blueprint/parse_880": {
+      "requests": 79,
+      "input_tokens": 5202282,
+      "output_tokens": 52243,
+      "total_tokens": 5254525,
+      "cached_input_tokens": 5090816,
+      "reasoning_output_tokens": 0,
+      "request_seconds": 944.552,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "request_active_seconds": 944.552,
+      "uncached_input_tokens": 111466
+    },
+    "hard/blueprint/integration": {
+      "requests": 18,
+      "input_tokens": 615131,
+      "output_tokens": 19053,
+      "total_tokens": 634184,
+      "cached_input_tokens": 562176,
+      "reasoning_output_tokens": 0,
+      "request_seconds": 239.804,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "request_active_seconds": 239.804,
+      "uncached_input_tokens": 52955
+    }
+  },
+  "blueprint_actual_topology": "field_api -> parse_880 -> integration -> human_acceptance; maximum worker concurrency one; integration cancelled at budget; gate never reached",
+  "ordinary_actual_subagents": 0,
+  "ordinary_natural_completion": false,
+  "both_arms_naturally_completed": false,
+  "observed_blueprint_over_ordinary_duration_ratio": 1.5432371286358113,
+  "controlled_efficiency_scores": {
+    "blueprint_quality": 0.0,
+    "baseline_quality": 100.0,
+    "eligible_for_controlled_efficiency_comparison": false,
+    "time_efficiency_baseline_100": null,
+    "token_efficiency_baseline_100": null,
+    "wall_speedup": null,
+    "observed_duration_ratio": 0.6479885569393854
+  },
+  "native_wire_audit": {
+    "expected": true,
+    "started_requests": 226,
+    "finished_requests": 226,
+    "unique_usage_responses": 222,
+    "unfinished_requests": [],
+    "failed_or_incomplete_requests": [
+      111,
+      140,
+      161,
+      226
+    ],
+    "requests_without_usage": [
+      111,
+      140,
+      161,
+      226
+    ],
+    "usage_mismatches": [],
+    "native_without_wire": [],
+    "wire_without_native": [],
+    "unique_reported_tokens": 16050312,
+    "complete_and_consistent": false
+  },
+  "worker_runtime_matches_native": true,
+  "driver_sources_unchanged": {
+    "benchmark_complex.py": true,
+    "benchmark_complex_host.py": true,
+    "benchmark_native_relay.py": true,
+    "benchmark_complex_support.py": true,
+    "benchmark_progress.py": true,
+    "benchmark_agent_family.py": true,
+    "benchmark_blueprint_adaptive.py": true,
+    "benchmark_blueprint_humaneval.py": true,
+    "benchmark_blueprint_metrics.py": true,
+    "benchmark_swe_support.py": true
+  },
+  "prompts_unchanged": true,
+  "scope_proofs_passed": {
+    "scope-proof.json": true,
+    "scope-proof-baseline.json": true
+  },
+  "scope_audit_matches": 0,
+  "freeze_integrity": {
+    "blueprint": {
+      "sha256": "999dffc89cb85c035fead332d8f1b146e3c3b6b84e7fd87a29d23c953fb11a36",
+      "graded_sha256": "999dffc89cb85c035fead332d8f1b146e3c3b6b84e7fd87a29d23c953fb11a36",
+      "matches": true,
+      "changed_files": [
+        "openlibrary/catalog/marc/marc_base.py",
+        "openlibrary/catalog/marc/marc_binary.py",
+        "openlibrary/catalog/marc/marc_xml.py",
+        "openlibrary/catalog/marc/parse.py",
+        "openlibrary/catalog/marc/tests/test_marc_field_base.py",
+        "openlibrary/catalog/marc/tests/test_parse.py",
+        "openlibrary/catalog/marc/tests/test_parse_880.py"
+      ]
+    },
+    "baseline": {
+      "sha256": "03bced1ffe95fa4e6971ccdb8bb27a1c95a196b953ad5039f6cbba4e94395db8",
+      "graded_sha256": "03bced1ffe95fa4e6971ccdb8bb27a1c95a196b953ad5039f6cbba4e94395db8",
+      "matches": true,
+      "changed_files": [
+        "openlibrary/catalog/marc/marc_base.py",
+        "openlibrary/catalog/marc/marc_binary.py",
+        "openlibrary/catalog/marc/marc_xml.py",
+        "openlibrary/catalog/marc/parse.py",
+        "openlibrary/catalog/marc/tests/test_marc_880.py"
+      ]
+    }
+  },
+  "private_credentials_removed": true,
+  "separate_costs": {
+    "diagnostic_root": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-observed-retest-033100",
+    "diagnostic_reported_tokens": 1159806,
+    "preflight_tokens": 57,
+    "formal_pair_reported_tokens": 16050312,
+    "all_known_including_diagnostic_and_preflight": 17210175,
+    "formal_cancelled_requests_without_usage": 4,
+    "diagnostic_cancelled_requests_without_usage": 2
+  },
+  "interpretation": [
+    "Ordinary frozen candidate passed all 64 selected tests; Blueprint passed 63.",
+    "Both were interrupted by their whole-arm token budget, not natural completion.",
+    "Reported usage reconciles by response ID; cancelled requests without usage have unknown cost, not zero.",
+    "Blueprint made more serial model requests with smaller average inputs; fewer accumulated tokens do not imply less wall time.",
+    "No valid completed-delivery speedup or invoice-price ratio; one sequentially ordered case is not an architecture-wide ranking.",
+    "Ordinary native delegation was enabled but the model used zero subagents."
+  ],
+  "evidence": {
+    "independent-audit.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/independent-audit.json",
+    "native-requests.jsonl": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/native-requests.jsonl",
+    "full-tool-call-audit.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/full-tool-call-audit.json",
+    "tool-call-source-review.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/tool-call-source-review.json",
+    "publisher-fix-provenance.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/publisher-fix-provenance.json",
+    "final-freeze-integrity.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/final-freeze-integrity.json",
+    "baseline-family.json": "/home/0rb1t/.cache/codex2-benchmarks/runs/20261203-paired-shared-budget-114548/pro/baseline-family.json"
+  }
+}

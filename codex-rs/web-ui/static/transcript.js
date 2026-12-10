@@ -244,7 +244,7 @@ window.CodexTranscript = (() => {
         const text = (item.content || []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
         const images = (item.content || []).filter((part) => part.type === "image" && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(part.url || ""))
           .map((part) => `<img class="chat-image" src="${escape(part.url)}" alt="Attached image" />`).join("");
-        return `<article class="chat-user${entry.steer ? " chat-steer" : ""}"><div class="chat-message-label">You${entry.steer ? "<span>Added during turn</span>" : ""}${entry.failed ? '<span class="chat-error">Not sent</span>' : entry.pending ? '<span>Sending</span>' : ""}</div><div class="chat-user-body markdown-body"><span class="chat-user-text">${escape(text)}</span>${images}</div></article>`;
+        return `<article class="chat-user${entry.steer ? " chat-steer" : ""}"><div class="chat-message-label">${String(item.clientId || "").startsWith("supervisor-") ? "Supervisor" : "You"}${entry.steer ? "<span>Added during turn</span>" : ""}${entry.failed ? '<span class="chat-error">Not sent</span>' : entry.pending ? '<span>Sending</span>' : ""}</div><div class="chat-user-body markdown-body"><span class="chat-user-text">${escape(text)}</span>${images}</div></article>`;
       }
       case "agentMessage":
         if (!item.text) return "";
@@ -327,6 +327,7 @@ window.CodexTranscript = (() => {
       this.viewport = 0;
       this.suppressScroll = false;
       this.entries = [];
+      this.events = new AbortController();
       area.addEventListener("scroll", () => {
         if (this.suppressScroll) return;
         if (area.scrollHeight === this.height && area.clientHeight === this.viewport) {
@@ -377,13 +378,23 @@ window.CodexTranscript = (() => {
         const selection = document.getSelection();
         if (selection && !selection.isCollapsed && area.contains(selection.anchorNode)) this.pause();
         else if (this.deferred) { this.deferred = false; this.render(this.entries, this.options); }
-      });
-      document.addEventListener("copy", (event) => this.copyUserSelection(event));
+      }, { signal: this.events.signal });
+      document.addEventListener("copy", (event) => this.copyUserSelection(event), { signal: this.events.signal });
       this.observer = new ResizeObserver(() => {
         if (!this.list?.isConnected) return;
         this.restorePosition(this.follow, this.anchor);
       });
       this.observer.observe(area);
+    }
+
+    destroy() {
+      this.events.abort();
+      this.observer.disconnect();
+      cancelAnimationFrame(this.scrollFrame);
+      this.records.clear();
+      this.groups.clear();
+      this.entries = [];
+      this.area.replaceChildren();
     }
 
     atBottom() { return this.area.scrollHeight - this.area.clientHeight - this.area.scrollTop <= 2; }

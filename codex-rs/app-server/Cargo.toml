@@ -90,6 +90,9 @@ codex-task-graph = { workspace = true }
 codex-task-graph-extension = { workspace = true }
 codex-preferences = { workspace = true }
 codex-preferences-extension = { workspace = true }
+codex-workflow = { workspace = true }
+codex-workflow-extension = { workspace = true }
+codex-worktree = { workspace = true }
 codex-app-server-protocol = { workspace = true }
 codex-app-server-transport = { workspace = true }
 codex-feedback = { workspace = true }
