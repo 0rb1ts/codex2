@@ -13,7 +13,7 @@ const $ = selector => document.querySelector(selector);
 const edgeRouter = new EdgeRouter();
 let edgeFrame = 0;
 const appId = location.pathname.match(/^\/apps\/([a-z][a-z0-9_-]{0,63})$/)?.[1];
-const state = { token: "", workflows: [], workflowId: appId || new URL(location.href).searchParams.get("workflow"), definition: null, tab: "requirements", selectedBlock: null, zoom: 1, file: "workflow.ts", openFiles: new Set(["workflow.ts"]), collapsedFolders: new Set(), drafts: new Map(), run: null, runs: [], runEvents: [], runCursor: 0, agentRole: "architect", teamRole: "architect", agentTicket: 0, supervisorRun: null, messageDrafts: new Map(), agentThread: null, worker: null, agentCursor: 0, agentActive: false, agentItems: new Map(), agentTurns: new Map(), agentTurnsCursor: null, loadingEarlier: false, expandWork: false, selectedVersion: 0, updating: false, pending: new Set(), timers: new Map(), dirtyBlock: false, source: null, team: null, instanceFile: null, instanceFileRoot: "project", instanceFileRevision: null, instanceFileDirty: false, instanceEntries: [], instanceDirectory: "", instanceFilesRun: null, agentAttachments: [] };
+const state = { token: "", workflows: [], instances: [], librarySelecting: false, librarySelection: new Set(), workflowId: appId || new URL(location.href).searchParams.get("workflow"), definition: null, tab: "requirements", selectedBlock: null, zoom: 1, file: "workflow.ts", openFiles: new Set(["workflow.ts"]), collapsedFolders: new Set(), drafts: new Map(), run: null, runs: [], runEvents: [], runCursor: 0, agentRole: "architect", teamRole: "architect", agentTicket: 0, supervisorRun: null, messageDrafts: new Map(), agentThread: null, worker: null, agentCursor: 0, agentActive: false, agentItems: new Map(), agentTurns: new Map(), agentTurnsCursor: null, loadingEarlier: false, expandWork: false, selectedVersion: 0, updating: false, pending: new Set(), timers: new Map(), dirtyBlock: false, source: null, team: null, instanceFile: null, instanceFileRoot: "project", instanceFileRevision: null, instanceFileDirty: false, instanceEntries: [], instanceDirectory: "", instanceFilesRun: null, agentAttachments: [] };
 
 try { document.documentElement.dataset.theme = localStorage.getItem("codex.design.theme") || "light"; } catch {}
 try { state.expandWork = localStorage.getItem("codex.design.expandWork") === "true"; } catch {}
@@ -430,16 +430,63 @@ function updateCanvasSize(nodes) {
   $("#graph-space").style.height = `${state.canvasHeight * state.zoom}px`;
 }
 
+function libraryInstanceCounts() {
+  const counts = new Map();
+  for (const run of state.instances || []) counts.set(run.workflowId, (counts.get(run.workflowId) || 0) + 1);
+  return counts;
+}
+
 function renderLibrary() {
-  $("#workflow-list").innerHTML = state.workflows.length ? state.workflows.map(workflow => `<a class="workflow-link${workflow.id === state.workflowId ? " selected" : ""}" href="/?workflow=${escape(workflow.id)}" data-workflow="${escape(workflow.id)}">${icon("layers")}<div><strong>${escape(workflow.name)}</strong><small>${escape(workflow.error || "Reusable workflow")}</small></div></a>`).join("") : '<p class="empty">A home for your workflows.<br>Create your first to get started.</p>';
+  const selecting = state.librarySelecting;
+  const known = new Set(state.workflows.map(workflow => workflow.id));
+  state.librarySelection = new Set([...state.librarySelection].filter(id => known.has(id)));
+  const counts = libraryInstanceCounts();
+  $("#workflow-list").innerHTML = state.workflows.length ? state.workflows.map(workflow => {
+    const count = counts.get(workflow.id) || 0;
+    const picked = state.librarySelection.has(workflow.id);
+    return `<div class="workflow-row${workflow.id === state.workflowId ? " selected" : ""}${picked ? " picked" : ""}" data-workflow-row="${escape(workflow.id)}">${selecting ? `<label class="workflow-check" title="Select ${escape(workflow.name)}"><input type="checkbox" data-select-workflow="${escape(workflow.id)}"${picked ? " checked" : ""} aria-label="Select ${escape(workflow.name)}"></label>` : ""}<a class="workflow-link${workflow.id === state.workflowId ? " selected" : ""}" href="/?workflow=${escape(workflow.id)}" data-workflow="${escape(workflow.id)}">${icon("layers")}<div><strong>${escape(workflow.name)}</strong><small>${escape(workflow.error || `${count} instance${count === 1 ? "" : "s"}`)}</small></div></a>${selecting ? "" : `<button type="button" class="workflow-delete icon-button" data-delete-workflow="${escape(workflow.id)}" title="Delete template" aria-label="Delete template ${escape(workflow.name)}">${icon("trash")}</button>`}</div>`;
+  }).join("") : '<p class="empty">A home for your workflows.<br>Create your first to get started.</p>';
   $("#workflow-count").textContent = String(state.workflows.length);
+  $("#template-select-toggle").hidden = !state.workflows.length;
+  $("#template-select-toggle").textContent = selecting ? "Done" : "Select";
+  $("#template-bulk").hidden = !selecting;
+  $("#template-selection-count").textContent = String(state.librarySelection.size);
+  $("#template-bulk-delete").disabled = !state.librarySelection.size;
 }
 
 async function refreshLibrary() {
   const value = await api("/bootstrap");
   state.token = value.token;
   state.workflows = value.workflows;
+  state.instances = value.instances || [];
   renderLibrary();
+}
+
+function toggleLibrarySelection(id) {
+  if (state.librarySelection.has(id)) state.librarySelection.delete(id);
+  else state.librarySelection.add(id);
+  renderLibrary();
+}
+
+async function deleteTemplates(ids) {
+  const selected = [...new Set(ids)].map(id => state.workflows.find(workflow => workflow.id === id)).filter(Boolean);
+  if (!selected.length) return;
+  const counts = libraryInstanceCounts();
+  const instances = selected.reduce((total, workflow) => total + (counts.get(workflow.id) || 0), 0);
+  const names = selected.map(workflow => `"${workflow.name}"`).join(", ");
+  const scope = selected.length === 1 ? names : `${selected.length} templates (${names})`;
+  const cascade = instances ? ` and ${instances} saved instance${instances === 1 ? "" : "s"}` : "";
+  if (!confirm(`Delete ${scope}${cascade}? Template source and pinned instance data will be removed. This cannot be undone.`)) return;
+  const target = selected.map(workflow => workflow.id);
+  await api("/workflows/delete", { method: "POST", data: { ids: target } });
+  const currentDeleted = target.includes(state.workflowId);
+  state.librarySelecting = false;
+  state.librarySelection.clear();
+  if (currentDeleted) {
+    location.assign("/");
+    return;
+  }
+  await refreshLibrary();
 }
 
 async function refreshTeam() {
@@ -1414,7 +1461,19 @@ $("#test-run").onclick = handle(() => startRun());
 $("#preview-test-run").onclick = handle(() => startRun());
 document.querySelectorAll("[data-close-dialog]").forEach(button => { button.onclick = () => button.closest("dialog").close(); });
 document.querySelectorAll("[data-tab]").forEach(button => { button.onclick = () => selectTab(button.dataset.tab); });
-$("#workflow-list").onclick = handle(event => { const link = event.target.closest("[data-workflow]"); if (link) { event.preventDefault(); return selectWorkflow(link.dataset.workflow); } });
+$("#template-select-toggle").onclick = () => { state.librarySelecting = !state.librarySelecting; state.librarySelection.clear(); renderLibrary(); };
+$("#template-bulk-cancel").onclick = () => { state.librarySelecting = false; state.librarySelection.clear(); renderLibrary(); };
+$("#template-bulk-delete").onclick = handle(() => deleteTemplates([...state.librarySelection]));
+$("#workflow-list").onclick = handle(event => {
+  const remove = event.target.closest("[data-delete-workflow]");
+  if (remove) { event.preventDefault(); return deleteTemplates([remove.dataset.deleteWorkflow]); }
+  const select = event.target.closest("[data-select-workflow]");
+  if (select) { event.preventDefault(); return toggleLibrarySelection(select.dataset.selectWorkflow); }
+  const row = event.target.closest("[data-workflow-row]");
+  if (state.librarySelecting && row) { event.preventDefault(); return toggleLibrarySelection(row.dataset.workflowRow); }
+  const link = event.target.closest("[data-workflow]");
+  if (link) { event.preventDefault(); return selectWorkflow(link.dataset.workflow); }
+});
 $("#create-form").onsubmit = handle(async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));

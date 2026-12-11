@@ -8,6 +8,7 @@ import { appendEvent, readEvents, readPreviousEvents } from "./events.mjs";
 import { createFlow, legacyFlow, projectFlowEvent, putFlowNode, connectFlow, graphNodeId } from "./flow.mjs";
 
 const meteredTools = new Set(["commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch"]);
+const terminalRunStatuses = new Set(["completed", "failed", "cancelled", "interrupted"]);
 
 export class Runtime extends EventEmitter {
   constructor(store, codex) {
@@ -222,6 +223,31 @@ export class Runtime extends EventEmitter {
     rmSync(this.directory(id), { recursive: true, force: true });
     this.emit("change", { kind: "run", workflowId: run.workflowId, runId: id, deleted: true });
     return { id, deleted: true };
+  }
+
+  workflowRuns(workflowId) {
+    identifier(workflowId);
+    return this.listAll().filter(run => run.workflowId === workflowId);
+  }
+
+  assertWorkflowDeletable(workflowId) {
+    const runs = this.workflowRuns(workflowId);
+    const active = runs.filter(run => !terminalRunStatuses.has(run.status));
+    if (active.length) throw Object.assign(new Error(`Stop ${active.length} active or paused instance${active.length === 1 ? "" : "s"} before deleting this template.`), { status: 409 });
+    return runs;
+  }
+
+  deleteWorkflow(workflowId) {
+    identifier(workflowId);
+    const runs = this.assertWorkflowDeletable(workflowId);
+    for (const run of runs) this.delete(run.id);
+    try {
+      const binding = readJson(join(this.store.directory(workflowId), "binding.json"));
+      for (const value of Object.values(binding)) if (typeof value === "string") this.codex.known.delete(value);
+    } catch {}
+    const deleted = this.store.delete(workflowId);
+    this.emit("change", { kind: "registry", workflowId, deleted: true });
+    return { ...deleted, deletedRuns: runs.length };
   }
 
   launch(run) {

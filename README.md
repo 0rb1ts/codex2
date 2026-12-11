@@ -1,81 +1,95 @@
-<p align="center"><strong>Codex CLI</strong> is a coding agent from OpenAI that runs locally on your computer.
-<p align="center">
-  <img src="https://github.com/openai/codex/blob/main/.github/codex-cli-splash.png" alt="Codex CLI splash" width="80%" />
-</p>
-</br>
-If you want Codex in your code editor (VS Code, Cursor, Windsurf), <a href="https://developers.openai.com/codex/ide">install in your IDE.</a>
-</br>If you want the desktop app experience, run <code>codex app</code> or visit <a href="https://chatgpt.com/codex?app-landing-page=true">the Codex App page</a>.
-</br>If you are looking for the <em>cloud-based agent</em> from OpenAI, <strong>Codex Web</strong>, go to <a href="https://chatgpt.com/codex">chatgpt.com/codex</a>.</p>
+<p align="center"><strong>Codex2</strong> is a local-first Codex fork with a separate CLI home, a standalone browser UI and a programmable workflow workbench.</p>
 
----
+> This repository is an independent fork, not the official OpenAI Codex distribution.
+> The official installers and packages (`codex`, `@openai/codex`) do **not** include
+> the `codex2`, `codex2-web` or `codex-design` features described here.
+> Upstream project: <https://github.com/openai/codex>.
 
-## Quickstart
+## What is in this fork
 
-### Installing and running Codex CLI
+| Entry point | Purpose | State |
+| --- | --- | --- |
+| `codex2` | CLI/TUI with the fork's task graph, preferences and agent features | `~/.codex2` |
+| `codex2-web` / `codex-web` | Browser UI for sessions, subagents, MCP, settings and approvals | shares the Codex2 app-server |
+| `codex-design` | Workflow workbench: shared canvas, design team, source IDE and runnable app instances | `~/.codex2/design` |
 
-Run the following on Mac or Linux to install Codex CLI:
+Cargo itself is used normally. Only Codex state is isolated: this fork must not
+write to or share sessions with the official `~/.codex` home.
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | sh
+## Build
+
+Requirements: Rust toolchain, Python 3.11+, Node.js 24+ for Codex Design, and the
+system libraries listed in [docs/install.md](docs/install.md).
+
+Build the Codex2 CLI, Web host and Code Mode host together:
+
+```sh
+LIBCLANG_PATH=/usr/lib/llvm-14/lib python3.11 scripts/build-codex2.py
 ```
 
-Run the following on Windows to install Codex CLI:
+For a CLI-only debug build, use the existing helper:
 
-```shell
-powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+```sh
+./build-linux.sh -j 2
 ```
 
-The standalone installers download from `https://releases.openai.com/codex` by default and fall back to GitHub Releases if a metadata or asset download is unavailable. To force GitHub Releases, set `CODEX_INSTALLER_USE_RELEASES_OPENAI_COM` to `false` (`0` and `no` are also accepted):
+The debug CLI is written to `~/.cache/codex-target/debug/codex`. The Web binary
+is written to `codex-rs/target/debug/codex-web` unless `CARGO_TARGET_DIR` is set.
+Neither command installs or replaces the system `codex`.
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_INSTALLER_USE_RELEASES_OPENAI_COM=false sh
+## Isolated Codex2 home
+
+Initialize a separate home once. This copies configuration, credentials, skills,
+rules and prompts, but deliberately does not copy sessions or runtime state:
+
+```sh
+python3 scripts/init-codex2.py
+install -D -m 644 scripts/codex2-env.sh "$HOME/.local/share/codex2/env.sh"
+install -D -m 644 scripts/codex2-backend.py "$HOME/.local/share/codex2/backend.py"
 ```
 
-```powershell
-$env:CODEX_INSTALLER_USE_RELEASES_OPENAI_COM='false'; irm https://chatgpt.com/codex/install.ps1 | iex
+The launchers use `~/.codex2`, an independent control socket and an independent
+Web state directory. See [docs/codex2-isolation.md](docs/codex2-isolation.md) for
+the launcher contract, environment variables and recovery details.
+
+## Run
+
+Start the isolated backend, then the browser UI:
+
+```sh
+source "$HOME/.local/share/codex2/env.sh"
+"$CODEX2_BACKEND_BIN" app-server daemon start
+./run-web-ui.sh --port 4178
 ```
 
-Codex CLI can also be installed via the following package managers:
+`codex-web` can serve the page without a backend, but session actions need the
+Codex2 app-server socket. It does not install, start or update an official
+daemon. Once both launchers are installed, use:
 
-```shell
-# Install using npm
-npm install -g @openai/codex
+```sh
+codex2
+codex2 web --port 4178
 ```
 
-```shell
-# Install using Homebrew
-brew install --cask codex
+Codex Design is a separate workbench and does not require the Web UI:
+
+```sh
+node codex-design/bin/codex-design.mjs
+node codex-design/bin/codex-design.mjs list
+codex-design run <template-id>
 ```
 
-Then simply run `codex` to get started.
+The default Design URL is <http://127.0.0.1:4180>. Templates and instances are
+stored under `~/.codex2/design`; design teams and workers use the shared Codex2
+backend. See [codex-design/README.md](codex-design/README.md) for the workflow,
+canvas, team and instance model.
 
-<details>
-<summary>You can also go to the <a href="https://github.com/openai/codex/releases/latest">latest GitHub Release</a> and download the appropriate binary for your platform.</summary>
+## Documentation
 
-Each GitHub Release contains many executables, but in practice, you likely want one of these:
-
-- macOS
-  - Apple Silicon/arm64: `codex-aarch64-apple-darwin.tar.gz`
-  - x86_64 (older Mac hardware): `codex-x86_64-apple-darwin.tar.gz`
-- Linux
-  - x86_64: `codex-x86_64-unknown-linux-musl.tar.gz`
-  - arm64: `codex-aarch64-unknown-linux-musl.tar.gz`
-
-Each archive contains a single entry with the platform baked into the name (e.g., `codex-x86_64-unknown-linux-musl`), so you likely want to rename it to `codex` after extracting it.
-
-</details>
-
-### Using Codex with your ChatGPT plan
-
-Run `codex` and select **Sign in with ChatGPT**. We recommend signing into your ChatGPT account to use Codex as part of your Plus, Pro, Business, Edu, or Enterprise plan. [Learn more about what's included in your ChatGPT plan](https://help.openai.com/en/articles/11369540-codex-in-chatgpt).
-
-You can also use Codex with an API key, but this requires [additional setup](https://developers.openai.com/codex/auth#sign-in-with-an-api-key).
-
-## Docs
-
-- [**Codex Documentation**](https://developers.openai.com/codex)
-- [**Contributing**](./docs/contributing.md)
-- [**Installing & building**](./docs/install.md)
-- [**Open source fund**](./docs/open-source-fund.md)
+- [Codex2 home isolation](docs/codex2-isolation.md)
+- [Codex Web UI](codex-rs/web-ui/README.md)
+- [Codex Design](codex-design/README.md)
+- [Upstream Codex documentation](https://developers.openai.com/codex)
+- [Contributing](docs/contributing.md) and [installation notes](docs/install.md)
 
 This repository is licensed under the [Apache-2.0 License](LICENSE).

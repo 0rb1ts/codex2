@@ -112,6 +112,27 @@ test("unbound designs run in independently selected directories and resume with 
   assert.deepEqual(secondResult.outputs.result, { cwd: secondProject, project: secondProject });
 });
 
+test("template deletion rejects active instances and cascades settled run history", async context => {
+  const { root, store } = fixture(context);
+  store.create("doomed", { project: root });
+  store.create("keep");
+  const runtime = new Runtime(store, new NoModels());
+  context.after(() => runtime.close());
+  const definition = store.read("doomed");
+  store.updateFile("doomed", "workflow.ts", 'import {defineWorkflow} from "./sdk.mjs"; export default defineWorkflow({async run(ctx){await ctx.review("finish","Review before delete");return "done";}});', definition.revision);
+  const run = runtime.start("doomed", { project: root });
+  await waitFor(() => runtime.read(run.id), value => value.status === "waiting_review");
+  assert.throws(() => runtime.deleteWorkflow("doomed"), /Stop 1 active or paused instance/);
+  runtime.stop(run.id);
+  await waitFor(() => runtime.read(run.id), value => value.status === "cancelled");
+  const result = runtime.deleteWorkflow("doomed");
+  assert.equal(result.deletedRuns, 1);
+  assert.equal(existsSync(store.directory("doomed")), false);
+  assert.equal(existsSync(runtime.directory(run.id)), false);
+  assert.deepEqual(store.list().map(workflow => workflow.id), ["keep"]);
+  assert.throws(() => runtime.deleteWorkflow("doomed"), /does not exist/);
+});
+
 test("directory traversal filters prefixes, follows directory links and rejects invalid paths", async context => {
   const { root } = fixture(context);
   mkdirSync(join(root, "t"));
@@ -356,12 +377,19 @@ test("HTTP host protects mutations, previews without executing, and reuses its i
   assert.equal((await fetch(`${host.url}/api/workflows`, { method: "POST", body: "{}" })).status, 403);
   const create = await fetch(`${host.url}/api/workflows`, { method: "POST", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ id: "demo", project: root }) });
   assert.equal(create.status, 201);
+  const temporary = await fetch(`${host.url}/api/workflows`, { method: "POST", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ id: "temporary", project: root }) });
+  assert.equal(temporary.status, 201);
   assert.equal((await existingHost(store)).url, host.url);
   const app = await fetch(`${host.url}/apps/demo`);
   assert.equal(app.status, 200);
   assert.match(await app.text(), /app-view/);
   assert.deepEqual(host.runtime.list("demo"), []);
   assert.equal((await fetch(`${host.url}/api/workflows/demo`, { headers: { origin: "https://foreign.example" } })).status, 403);
+  assert.equal((await fetch(`${host.url}/api/workflows/delete`, { method: "POST", body: JSON.stringify({ ids: ["temporary"] }) })).status, 403);
+  const removal = await fetch(`${host.url}/api/workflows/delete`, { method: "POST", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ ids: ["temporary"] }) });
+  assert.equal(removal.status, 200);
+  assert.deepEqual((await removal.json()).deleted, [{ id: "temporary", deleted: true, deletedRuns: 0 }]);
+  assert.equal(store.list().some(workflow => workflow.id === "temporary"), false);
   await assert.rejects(serve(store, { port: 0, codex: new NoModels() }), /already owns/);
 });
 

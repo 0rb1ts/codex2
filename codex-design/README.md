@@ -152,6 +152,10 @@ Human acceptance and uncertain-effect recovery stay explicit user decisions.
 The design workspace lists only templates. It has no global instance sidebar:
 design is for shaping a workflow, not for managing a run history. The
 standalone app at `/apps/ID` owns the instance rail and lifecycle controls.
+Templates can be deleted individually or in bulk from the library. Deletion is
+refused while one of their instances or a design-team turn is active, and the
+confirmation explicitly includes the saved instances that will be removed with
+the template.
 Its rail shows the current Template separately above the instances; opening the
 app without `?run=` selects that template. The Workflow tab displays its latest
 declaration, while selecting an instance displays the graph pinned to that run.

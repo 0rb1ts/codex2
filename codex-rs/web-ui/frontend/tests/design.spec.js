@@ -1476,6 +1476,21 @@ test('design test run opens the real app and leaves the design workspace focused
   expect(errors).toEqual([]);
 });
 
+test('templates can be deleted individually and in bulk from the library', async ({ page }) => {
+  const first = await create(page);
+  const second = await create(page);
+  await page.goto(origin);
+  await expect(page.locator('[data-workflow-row]')).toHaveCount(2);
+  page.on('dialog', dialog => dialog.accept());
+  await page.locator(`[data-delete-workflow="${first.id}"]`).click();
+  await expect(page.locator(`[data-workflow-row="${first.id}"]`)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.locator(`[data-workflow-row="${second.id}"]`).click();
+  await expect(page.locator('#template-selection-count')).toHaveText('1');
+  await page.locator('#template-bulk-delete').click();
+  await expect(page.locator('[data-workflow-row]')).toHaveCount(0);
+});
+
 test('optional event supervision appears in the independent app and remains separate from human decisions', async ({ page }) => {
   const { id, directory, errors } = await create(page);
   await writeFile(join(directory, 'workflow.ts'), 'import {defineWorkflow} from "./sdk.mjs"; export default defineWorkflow({async run(ctx){await ctx.review("first","First review");return ctx.review("second","Second review");}});');

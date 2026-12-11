@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { atomicJson, digest, maxBytes, packageRoot, readJson, topics } from "./store.mjs";
+import { atomicJson, digest, identifier, maxBytes, packageRoot, readJson, topics } from "./store.mjs";
 import { CodexClient } from "./codex.mjs";
 import { Runtime } from "./runtime.mjs";
 import { Supervisor } from "./supervisor.mjs";
@@ -137,6 +137,22 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         broadcast({ kind: "registry" });
         return json(response, workflow, 201);
       }
+      if (method === "POST" && path === "/api/workflows/delete") {
+        const input = await body(request);
+        if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 200) throw new Error("Select between 1 and 200 templates to delete.");
+        const ids = [...new Set(input.ids.map(value => identifier(value, "Template ID")))];
+        const plans = [];
+        for (const id of ids) {
+          store.read(id);
+          const status = await team.status(id);
+          const activeRoles = Object.entries(status.active).filter(([, active]) => active).map(([role]) => role);
+          if (activeRoles.length) throw Object.assign(new Error(`Template ${id} has an active design turn (${activeRoles.join(", ")}). Wait for it to finish before deleting.`), { status: 409 });
+          plans.push({ id, runs: runtime.assertWorkflowDeletable(id) });
+        }
+        const results = plans.map(plan => runtime.deleteWorkflow(plan.id));
+        broadcast({ kind: "registry" });
+        return json(response, { deleted: results, deletedRuns: results.reduce((total, result) => total + result.deletedRuns, 0) });
+      }
       if (method === "GET" && path === "/api/instances") {
         const names = new Map(store.list().map(workflow => [workflow.id, workflow.name]));
         return json(response, runtime.listAll().map(run => ({ ...run, workflowName: names.get(run.workflowId) || run.workflowId })));
@@ -144,6 +160,15 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
       let match = path.match(/^\/api\/workflows\/([^/]+)(?:\/(file|export|message|runs|team|open-editor))?$/);
       if (match) {
         const [, id, action] = match;
+        if (method === "DELETE" && !action) {
+          store.read(id);
+          const status = await team.status(id);
+          const activeRoles = Object.entries(status.active).filter(([, active]) => active).map(([role]) => role);
+          if (activeRoles.length) throw Object.assign(new Error(`This template has an active design turn (${activeRoles.join(", ")}). Wait for it to finish before deleting.`), { status: 409 });
+          const result = runtime.deleteWorkflow(id);
+          broadcast({ kind: "registry" });
+          return json(response, result);
+        }
         if (method === "GET" && !action) {
           const workflow = store.read(id);
           watched.set(id, { revision: workflow.revision, until: Date.now() + 90000 });

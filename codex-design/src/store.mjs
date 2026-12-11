@@ -263,4 +263,12 @@ export class Store {
       throw error;
     }
   }
+
+  delete(id) {
+    identifier(id);
+    const directory = this.directory(id);
+    if (!existsSync(directory)) throw Object.assign(new Error(`Template ${id} does not exist.`), { status: 404 });
+    rmSync(directory, { recursive: true, force: true });
+    return { id, deleted: true };
+  }
 }
