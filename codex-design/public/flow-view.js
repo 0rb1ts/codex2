@@ -4,12 +4,14 @@ import { EdgeRouter } from "./edge-router.js";
 import { renderReviews } from "./run-view.js";
 
 let sequence = 0;
-const symbols = { task: "check", agent: "chat", decision: "branch", parallel: "branch", loop: "refresh", review: "shield", artifact: "file", group: "layers", input: "import", output: "export", note: "book" };
+const symbols = { task: "check", agent: "chat", decision: "branch", parallel: "branch", loop: "refresh", review: "shield", schedule: "clock", artifact: "file", group: "layers", input: "import", output: "export", note: "book" };
 const stateLabel = status => (status || "planned").replaceAll("_", " ");
 const searchIcon = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>';
 const nodeWidth = 216;
 const nodeHeight = node => node.kind === "group" ? 76 : 116;
 const attentionStates = new Set(["running", "waiting_review", "failed", "interrupted", "rejected"]);
+const liveStates = new Set(["running", "waiting_review", "pausing", "paused"]);
+const controlStates = new Set([...liveStates, "interrupted", "cancelled", "failed"]);
 const edgeKinds = ["sequence", "data", "dependency", "branch", "feedback", "contains", "active"];
 const nodeShapes = {
   task: "M13 1H203Q215 1 215 13V103Q215 115 203 115H13Q1 115 1 103V13Q1 1 13 1Z",
@@ -25,6 +27,51 @@ const nodeShapes = {
   group: "M13 1H203Q215 1 215 13V63Q215 75 203 75H13Q1 75 1 63V13Q1 1 13 1Z",
 };
 
+function controlValue(control, current) {
+  if (current && Object.prototype.hasOwnProperty.call(current, control.key)) return current[control.key];
+  if (control.value !== undefined) return control.value;
+  if (control.type === "checkbox") return false;
+  if (control.type === "number" || control.type === "range") return control.min ?? 0;
+  if (control.type === "select") return typeof control.options[0] === "string" ? control.options[0] : control.options[0].value;
+  return "";
+}
+
+function optionValue(option) {
+  return typeof option === "string" ? option : option.value;
+}
+
+function optionLabel(option) {
+  return typeof option === "string" ? option : option.label || option.value;
+}
+
+function controlField(control, value) {
+  const name = escape(control.key);
+  const attributes = control.description ? ` title="${escape(control.description)}"` : "";
+  if (control.type === "checkbox") {
+    return `<label class="flow-control-checkbox"><input name="${name}" type="checkbox"${value ? " checked" : ""}${attributes}><span>${escape(control.label || control.key)}</span></label>`;
+  }
+  const label = escape(control.label || control.key);
+  if (control.type === "range") {
+    const min = control.min ?? 0;
+    const max = control.max ?? 100;
+    const step = control.step ?? 1;
+    return `<label class="flow-control-range"><span>${label}<output>${escape(value)}</output></span><input name="${name}" type="range" min="${min}" max="${max}" step="${step}" value="${escape(value)}" data-control-range${attributes}></label>`;
+  }
+  if (control.type === "select") {
+    return `<label>${label}<select name="${name}"${attributes}>${control.options.map(option => {
+      const optionVal = optionValue(option);
+      return `<option value="${escape(optionVal)}"${String(optionVal) === String(value) ? " selected" : ""}>${escape(optionLabel(option))}</option>`;
+    }).join("")}</select></label>`;
+  }
+  if (control.type === "number") {
+    const min = control.min !== undefined ? ` min="${control.min}"` : "";
+    const max = control.max !== undefined ? ` max="${control.max}"` : "";
+    const step = control.step !== undefined ? ` step="${control.step}"` : "";
+    return `<label>${label}<input name="${name}" type="number" value="${escape(value)}"${min}${max}${step}${attributes}></label>`;
+  }
+  return `<label>${label}<input name="${name}" type="text" value="${escape(value)}"${attributes}></label>`;
+}
+
 export function mainFlowIds(graph) {
   const authored = graph.nodes.some(node => node.origin !== "observed" && !["note", "artifact", "group"].includes(node.kind));
   const hasSteps = graph.nodes.some(node => !["note", "artifact", "group"].includes(node.kind));
@@ -35,7 +82,7 @@ export function mainFlowIds(graph) {
     const outputs = graph.edges.filter(edge => edge.from === node.id && edge.kind !== "contains");
     if (node.kind === "task" && node.origin !== "dynamic" && outputs.length && outputs.every(edge => edge.kind === "dependency") && !graph.edges.some(edge => edge.to === node.id && !["dependency", "contains"].includes(edge.kind))) return false;
     if (node.kind === "review" && attentionStates.has(node.status)) return true;
-    if (authored && node.origin === "observed") return false;
+    if (authored && node.origin === "observed" && !attentionStates.has(node.status)) return false;
     if (node.kind === "artifact") return !hasSteps || node.origin !== "observed" && !node.parent && !outgoing.has(node.id);
     if (authored && node.origin === "dynamic" && byId.get(node.parent)?.kind === "group" && !node.position && ["input", "output"].includes(node.kind)) return false;
     return true;
@@ -222,8 +269,8 @@ export class FlowView {
     this.zoom = 1;
     this.marker = `flow-arrow-${++sequence}`;
     root.classList.add("flow-panel");
-    root.innerHTML = `<header class="flow-header"><div>${icon("graph")}<div><h2>Implementation</h2><p data-flow-summary></p></div></div><button type="button" data-flow-collapse aria-expanded="true">Hide graph</button></header><div class="flow-content">
-      <div class="flow-filters"><div class="flow-segment" role="group" aria-label="Graph activity"><button type="button" data-flow-view="main" aria-pressed="true">Main flow</button><button type="button" data-flow-view="all" aria-pressed="false">All activity</button></div><button type="button" data-flow-groups aria-expanded="false">${icon("layers")}Groups <span data-flow-group-count>0</span></button><select data-flow-status aria-label="Filter node status"><option value="all">Any status</option><option value="attention">Active / needs attention</option><option value="completed">Completed</option><option value="planned">Planned</option><option value="skipped">Skipped / obsolete</option></select><select data-flow-layout aria-label="Graph layout"><option value="authored">Authored positions</option><option value="compact">Compact layout</option></select></div>
+    root.innerHTML = `<header class="flow-header"><div>${icon("graph")}<div><h2>Implementation</h2><p data-flow-summary></p><div class="flow-now" data-flow-now hidden></div></div></div><button type="button" data-flow-collapse aria-expanded="true">Hide graph</button></header><div class="flow-content">
+      <div class="flow-filters"><div class="flow-segment" role="group" aria-label="Graph activity"><button type="button" data-flow-view="main" aria-pressed="true">Main flow</button><button type="button" data-flow-view="all" aria-pressed="false">All activity</button></div><button type="button" data-flow-groups aria-expanded="false">${icon("layers")}Groups <span data-flow-group-count>0</span></button><select data-flow-status aria-label="Filter node status"><option value="all">Any status</option><option value="running">Running now</option><option value="attention">Active / needs attention</option><option value="completed">Completed</option><option value="planned">Planned</option><option value="skipped">Skipped / obsolete</option></select><select data-flow-layout aria-label="Graph layout"><option value="authored">Authored positions</option><option value="compact">Compact layout</option></select></div>
       <nav class="flow-groups" aria-label="Workflow groups" hidden></nav>
       <div class="flow-toolbar"><div class="flow-search">${searchIcon}<input type="search" placeholder="Search all nodes…" aria-label="Find graph node"><div class="flow-search-results" hidden></div></div><button type="button" data-flow-active>Focus active</button><label><input type="checkbox" data-flow-follow> Follow activity</label><span class="flow-zoom"><button type="button" data-flow-overview title="Return to a readable overview">Overview</button><button type="button" data-flow-out aria-label="Zoom out workflow graph">−</button><output>100%</output><button type="button" data-flow-in aria-label="Zoom in workflow graph">＋</button><button type="button" data-flow-fit title="Fit all filtered nodes" aria-label="Fit workflow graph">${icon("fit")}</button></span></div>
       <div class="flow-body"><div class="flow-scroll" tabindex="0" role="region" aria-label="Workflow graph canvas"><div class="flow-space"><div class="flow-world"><svg class="flow-edges" aria-hidden="true"></svg><div class="flow-nodes"></div></div></div><div class="flow-empty"><strong>No implementation graph yet</strong><p>Ask the design team to create flow.json. Executed steps and results also appear here automatically.</p></div></div><aside class="flow-inspector" hidden></aside></div><footer class="flow-footer"><span data-flow-mode></span><span data-flow-visible></span><span class="flow-gesture-hint">Scroll to pan · Ctrl/⌘ + scroll to zoom</span></footer><p class="flow-warning" hidden></p></div>`;
@@ -256,9 +303,29 @@ export class FlowView {
     root.querySelector("[data-flow-legend]").onclick = toggleLegend;
     this.legend.querySelector("[data-flow-legend-close]").onclick = toggleLegend;
     root.addEventListener("input", event => {
+      if (event.target.matches("[data-control-range]")) {
+        const output = event.target.closest("label")?.querySelector("output");
+        if (output) output.textContent = event.target.value;
+        return;
+      }
       if (!event.target.matches("[data-review-note]")) return;
       this.reviewDrafts.set(`${this.key}:${event.target.dataset.reviewNote}`, event.target.value);
       while (this.reviewDrafts.size > 100) this.reviewDrafts.delete(this.reviewDrafts.keys().next().value);
+    });
+    root.addEventListener("submit", event => {
+      const form = event.target.closest("[data-flow-controls]");
+      if (!form) return;
+      event.preventDefault();
+      if (!this.run) { this.controlStatus("Start an instance before changing controls.", true); return; }
+      const node = this.graph?.nodes.find(item => item.id === this.selected);
+      if (!node?.controls?.length) return;
+      const values = {};
+      for (const control of node.controls) {
+        const field = form.elements.namedItem(control.key);
+        if (!field) continue;
+        values[control.key] = control.type === "checkbox" ? field.checked : control.type === "number" || control.type === "range" ? Number(field.value) : field.value;
+      }
+      this.root.dispatchEvent(new CustomEvent("flow-action", { bubbles: true, detail: { action: "controls", node: node.id, values } }));
     });
     this.world = root.querySelector(".flow-world");
     this.space = root.querySelector(".flow-space");
@@ -416,9 +483,26 @@ export class FlowView {
     for (const node of graph.nodes) this.titleCounts.set(node.title, (this.titleCounts.get(node.title) || 0) + 1);
     this.mainIds = mainFlowIds(graph);
     this.preview = preview;
-    const running = graph.nodes.filter(node => node.status === "running").length;
+    const runningNodes = graph.nodes.filter(node => node.status === "running");
+    const running = runningNodes.length;
     const completed = graph.nodes.filter(node => node.status === "completed").length;
     this.root.querySelector("[data-flow-summary]").textContent = `${graph.nodes.length} nodes · ${graph.edges.length} connections${run ? ` · ${completed} completed${running ? ` · ${running} running` : ""}` : " · design declaration"}`;
+    const waiting = graph.nodes.filter(node => node.status === "waiting_review");
+    const failed = graph.nodes.filter(node => ["failed", "interrupted", "rejected"].includes(node.status));
+    const live = runningNodes.length ? { label: "Running now", nodes: runningNodes, state: "running" }
+      : waiting.length ? { label: "Waiting for review", nodes: waiting, state: "waiting_review" }
+        : failed.length ? { label: "Needs attention", nodes: failed, state: "failed" }
+          : null;
+    const now = this.root.querySelector("[data-flow-now]");
+    if (run && live) {
+      const shown = live.nodes.slice(0, 3);
+      now.dataset.state = live.state;
+      now.innerHTML = `<span class="flow-now-label"><i></i>${live.label}</span>${shown.map(node => `<button type="button" data-flow-jump="${escape(node.id)}" title="Focus ${escape(node.title)}">${escape(node.title)}</button>`).join("")}${live.nodes.length > shown.length ? `<span class="flow-now-more">+${live.nodes.length - shown.length}</span>` : ""}`;
+      now.hidden = false;
+    } else {
+      now.hidden = true;
+      now.innerHTML = "";
+    }
     const active = this.root.querySelector("[data-flow-active]");
     active.disabled = !graph.nodes.some(node => attentionStates.has(node.status));
     this.updateControls();
@@ -458,7 +542,7 @@ export class FlowView {
     if (node.id === this.revealed) return false;
     if (this.scope && node.id !== this.scope && !ancestors.has(this.scope)) return true;
     if (this.mode === "main" && !this.mainIds.has(node.id)) return true;
-    if (this.status === "attention" ? !attentionStates.has(node.status) : this.status === "skipped" ? !["skipped", "obsolete", "cancelled"].includes(node.status) : this.status !== "all" && (node.status || "planned") !== this.status) return true;
+    if (this.status === "running" ? node.status !== "running" : this.status === "attention" ? !attentionStates.has(node.status) : this.status === "skipped" ? !["skipped", "obsolete", "cancelled"].includes(node.status) : this.status !== "all" && (node.status || "planned") !== this.status) return true;
     for (const parent of ancestors) if (this.collapsed.has(parent)) return true;
     return false;
   }
@@ -532,7 +616,7 @@ export class FlowView {
       if (!route || route.blocked) return "";
       const selected = edge.from === this.selected || edge.to === this.selected;
       const label = route.label && (selected || ["branch", "feedback"].includes(edge.kind));
-      const active = this.byId.get(edge.to)?.status === "running";
+      const active = ["running", "waiting_review"].includes(this.byId.get(edge.to)?.status);
       return `<path class="flow-edge${selected ? " selected" : this.selected ? " subdued" : ""}" data-kind="${escape(edge.kind || "sequence")}" data-from="${escape(edge.from)}" data-to="${escape(edge.to)}" data-active="${active}" d="${route.path}" marker-end="url(#${this.marker}-${active ? "active" : edge.kind || "sequence"})"/>${label ? `<text class="graph-edge-label" x="${route.label.x}" y="${route.label.y}" text-anchor="middle">${escape(route.labelText)}</text>` : ""}`;
     }).join("")}`;
     const empty = this.root.querySelector(".flow-empty");
@@ -667,14 +751,19 @@ export class FlowView {
     if (!node) return;
     if (root.dataset.node !== node.id) {
       root.dataset.node = node.id;
-      root.innerHTML = '<header><span class="eyebrow" data-node-kind></span><button type="button" data-flow-close aria-label="Close node details">×</button></header><h3 data-node-title></h3><span class="state-pill" data-node-status></span><dl class="flow-node-meta" data-node-meta></dl><p data-node-description></p><p class="run-error" data-node-error hidden></p><p class="muted" data-node-evidence></p><div data-node-actions class="flow-node-actions"></div><div data-node-worker></div><div data-node-review></div><div data-node-children></div><div data-node-connections></div><section data-node-result><header><h3>Saved result</h3><div><button type="button" data-flow-copy title="Copy result">Copy</button><button type="button" data-flow-download title="Download full result">Download</button></div></header><pre></pre><small class="muted"></small></section>';
+      root.innerHTML = '<header><span class="eyebrow" data-node-kind></span><button type="button" data-flow-close aria-label="Close node details">×</button></header><h3 data-node-title></h3><span class="state-pill" data-node-status></span><dl class="flow-node-meta" data-node-meta></dl><p data-node-description></p><p class="run-error" data-node-error hidden></p><p class="muted" data-node-evidence></p><section class="flow-node-controls" data-node-controls hidden><header><h3>Runtime controls</h3><small>Live</small></header><div data-node-controls-body></div><p class="flow-controls-status" data-flow-controls-status role="status"></p></section><div data-node-actions class="flow-node-actions"></div><div data-node-worker></div><div data-node-review></div><div data-node-children></div><div data-node-connections></div><section data-node-result><header><h3>Saved result</h3><div><button type="button" data-flow-copy title="Copy result">Copy</button><button type="button" data-flow-download title="Download full result">Download</button></div></header><pre></pre><small class="muted"></small></section>';
     }
     root.querySelector("[data-node-kind]").textContent = node.kind || "task";
     root.querySelector("[data-node-title]").textContent = node.title;
     const state = root.querySelector("[data-node-status]"); state.textContent = stateLabel(node.status); state.dataset.state = node.status;
     root.querySelector("[data-node-description]").textContent = node.description || "";
     const parent = this.byId.get(node.parent);
-    const metadata = `<dt>Node</dt><dd>${escape(node.id)}</dd><dt>Source</dt><dd>${escape(node.origin || "declared")}</dd>${parent ? `<dt>Group</dt><dd><button type="button" data-flow-jump="${escape(parent.id)}">${escape(parent.title)}</button></dd>` : ""}`;
+    const nextAt = node.kind === "schedule" && node.data?.nextAt ? new Date(node.data.nextAt) : null;
+    const fires = Number(node.data?.fires || 0);
+    const scheduleMeta = node.kind === "schedule"
+      ? `<dt>Schedule</dt><dd>${escape(node.data?.everyMs ? `Every ${Math.round(node.data.everyMs / 1000)}s` : "One-shot")}${nextAt && !Number.isNaN(nextAt.getTime()) ? ` · next ${escape(nextAt.toLocaleString())}` : " · complete"}${fires ? ` · fired ${fires}×` : ""}</dd>`
+      : "";
+    const metadata = `<dt>Node</dt><dd>${escape(node.id)}</dd><dt>Source</dt><dd>${escape(node.origin || "declared")}</dd>${scheduleMeta}${parent ? `<dt>Group</dt><dd><button type="button" data-flow-jump="${escape(parent.id)}">${escape(parent.title)}</button></dd>` : ""}`;
     const metadataRoot = root.querySelector("[data-node-meta]");
     if (metadataRoot.innerHTML !== metadata) metadataRoot.innerHTML = metadata;
     const error = root.querySelector("[data-node-error]"); error.textContent = node.error || ""; error.hidden = !node.error;
@@ -683,6 +772,7 @@ export class FlowView {
     const canMessage = Boolean(node.refs?.worker);
     actions.innerHTML = this.run ? `${canReplay ? `<button type="button" data-flow-replay>${icon("refresh")}Replay node</button>` : ""}${canMessage ? `<button type="button" data-flow-message>${icon("chat")}Send input</button>` : ""}<button type="button" data-flow-files>${icon("folder")}Files</button>` : "";
     root.querySelector("[data-node-evidence]").textContent = node.origin === "declared" && node.status === "planned" ? "Declared in the implementation graph. No execution recorded yet." : `${node.reused ? "Reused saved checkpoint. " : ""}${node.startedAt ? `Started ${new Date(node.startedAt).toLocaleTimeString()}. ` : ""}${node.updates ? `${node.updates} published update(s).` : ""}`;
+    this.renderNodeControls(root, node);
     const worker = this.run?.agents?.[node.refs?.worker];
     root.querySelector("[data-node-worker]").innerHTML = worker ? `<button type="button" data-worker="${escape(worker.threadId)}" data-worker-label="${escape(worker.key)}">${icon("chat")}Open worker conversation</button>${worker.maxToolCalls ? `<p class="muted">Tool budget: ${worker.toolCalls || 0} / ${worker.maxToolCalls}${worker.budgetExceeded ? " · interrupted at hard limit" : ""}</p>` : ""}${worker.cwd ? `<p class="worker-directory"><strong>Working directory</strong><br>${escape(worker.cwd)}</p>` : ""}<p class="muted">${escape(worker.prompt || "")}</p>` : "";
     const review = this.run?.reviews?.[node.refs?.review];
@@ -711,6 +801,29 @@ export class FlowView {
       if (section.dataset.result !== text) { section.querySelector("pre").textContent = text.slice(0, 64000); section.dataset.result = text; }
       section.querySelector("small").textContent = text.length > 64000 ? "Showing the first 64,000 characters. Copy or download the full result." : this.run ? "Saved with this run" : "Design data · no code executed";
     }
+  }
+
+  renderNodeControls(root, node) {
+    const section = root.querySelector("[data-node-controls]");
+    const controls = node.controls || [];
+    section.hidden = !controls.length;
+    if (!controls.length) return;
+    const canControl = Boolean(this.run && controlStates.has(this.run.status));
+    const live = Boolean(this.run && liveStates.has(this.run.status));
+    const current = this.run?.controls || {};
+    const signature = JSON.stringify({ controls, current, canControl, live, preview: this.preview });
+    const body = root.querySelector("[data-node-controls-body]");
+    if (section.dataset.signature === signature) return;
+    section.dataset.signature = signature;
+    body.innerHTML = `<form class="flow-controls" data-flow-controls autocomplete="off">${controls.map(control => controlField(control, controlValue(control, current))).join("")}<footer><button class="primary" type="submit"${canControl ? "" : " disabled"}>${icon("sliders")}${live ? "Apply live" : "Queue for resume"}</button><span>${live ? "Sent to the running instance without restarting it." : canControl ? "Saved with this instance and applied when it resumes." : this.preview ? "Start a test run to change live values." : "This instance is no longer accepting controls."}</span></footer></form>`;
+    this.controlStatus("");
+  }
+
+  controlStatus(message, error = false) {
+    const status = this.root.querySelector("[data-flow-controls-status]");
+    if (!status) return;
+    status.textContent = message;
+    status.dataset.state = error ? "error" : message ? "ok" : "";
   }
 
   pan(event) {

@@ -1,8 +1,49 @@
-export const nodeKinds = ["task", "agent", "decision", "parallel", "loop", "review", "artifact", "group", "input", "output", "note"];
+export const nodeKinds = ["task", "agent", "decision", "parallel", "merge", "loop", "review", "schedule", "artifact", "group", "input", "output", "note"];
 export const nodeStates = ["planned", "running", "completed", "failed", "skipped", "cancelled", "interrupted", "waiting_review", "rejected", "obsolete"];
 const maxNodes = 5000;
 const maxEdges = 15000;
 const edgeKinds = ["sequence", "data", "contains", "branch", "feedback", "dependency"];
+const controlTypes = ["text", "number", "range", "checkbox", "select"];
+
+function controlKey(key, label = "Control key") {
+  if (typeof key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_:/.-]{0,127}$/.test(key) || ["constructor", "prototype"].includes(key)) throw new Error(`${label} must be 1–128 letters, numbers, _, -, /, : or ., starting with a letter or number`);
+  return key;
+}
+
+function validateControls(controls) {
+  if (!Array.isArray(controls) || controls.length > 24) throw new Error("A graph node supports at most 24 runtime controls");
+  const keys = new Set();
+  for (const control of controls) {
+    if (!control || typeof control !== "object" || Array.isArray(control)) throw new Error("Each runtime control must be an object");
+    controlKey(control.key);
+    if (keys.has(control.key)) throw new Error(`Duplicate runtime control: ${control.key}`);
+    keys.add(control.key);
+    const type = control.type || "text";
+    if (!controlTypes.includes(type)) throw new Error(`Unknown runtime control type: ${type}`);
+    if (control.label !== undefined && (typeof control.label !== "string" || control.label.length > 120)) throw new Error("Runtime control labels are limited to 120 characters");
+    if (control.description !== undefined && (typeof control.description !== "string" || control.description.length > 500)) throw new Error("Runtime control descriptions are limited to 500 characters");
+    for (const field of ["min", "max", "step"]) if (control[field] !== undefined && !Number.isFinite(control[field])) throw new Error(`Runtime control ${field} must be a finite number`);
+    if (control.min !== undefined && control.max !== undefined && control.min > control.max) throw new Error("Runtime control min must not exceed max");
+    if (control.step !== undefined && control.step <= 0) throw new Error("Runtime control step must be positive");
+    if (type === "checkbox") {
+      if (control.value !== undefined && typeof control.value !== "boolean") throw new Error("Checkbox control values must be boolean");
+    } else if (type === "number" || type === "range") {
+      if (control.value !== undefined && (!Number.isFinite(control.value) || control.min !== undefined && control.value < control.min || control.max !== undefined && control.value > control.max)) throw new Error("Number control values must be finite and within min/max");
+    } else if (type === "select") {
+      if (!Array.isArray(control.options) || !control.options.length || control.options.length > 100) throw new Error("Select controls need 1–100 options");
+      const values = new Set();
+      for (const option of control.options) {
+        const value = typeof option === "string" ? option : option?.value;
+        if (typeof value !== "string" || !value.length || value.length > 120 || values.has(value)) throw new Error("Select options need unique string values of 1–120 characters");
+        if (typeof option === "object" && option.label !== undefined && (typeof option.label !== "string" || option.label.length > 120)) throw new Error("Select option labels are limited to 120 characters");
+        values.add(value);
+      }
+      if (control.value !== undefined && (typeof control.value !== "string" || !values.has(control.value))) throw new Error("Select control value must match one of its options");
+    } else if (control.value !== undefined && (typeof control.value !== "string" || control.value.length > 4000)) {
+      throw new Error("Text control values are limited to 4000 characters");
+    }
+  }
+}
 
 export function flowKey(key) {
   if (typeof key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_:/.-]{0,239}$/.test(key) || ["constructor", "prototype"].includes(key)) throw new Error("Use a short stable graph key (letters, numbers, _, -, /, :, .)");
@@ -15,6 +56,7 @@ function validateNode(node) {
   if (!nodeKinds.includes(node.kind || "task")) throw new Error("Unknown workflow graph node kind");
   if (node.status !== undefined && !nodeStates.includes(node.status)) throw new Error("Unknown workflow graph node status");
   if (node.description !== undefined && (typeof node.description !== "string" || node.description.length > 4000)) throw new Error("Graph descriptions are limited to 4000 characters");
+  if (node.controls !== undefined) validateControls(node.controls);
   if (node.position && ![node.position.x, node.position.y].every(value => Number.isFinite(value) && value >= 0 && value <= 100000)) throw new Error("Invalid graph position");
   if (node.data !== undefined && JSON.stringify(node.data).length > 16000) throw new Error("Graph detail exceeds 16000 characters; publish large results and keep a reference");
 }
@@ -125,6 +167,23 @@ export function projectFlowEvent(run, event) {
     const existing = graph.nodes.find(node => node.id === id);
     record(id, { title: existing?.title || event.key, kind: existing?.kind || "artifact", status: "completed", refs: { output: event.key }, endedAt: now, updates: (existing?.updates || 0) + 1 });
     if (event.from) connectFlow(graph, event.from, id, { kind: "data" }, true);
+  } else if (["run.event_started", "run.event_completed", "run.event_failed"].includes(event.type)) {
+    const id = event.node || `input/${event.event}`;
+    const existing = graph.nodes.find(node => node.id === id);
+    const started = event.type === "run.event_started";
+    const failed = event.type === "run.event_failed";
+    record(id, {
+      title: existing?.title || event.event,
+      kind: existing?.kind || "input",
+      description: existing?.description || `Input interface: ${event.event}`,
+      status: started ? "running" : failed ? "failed" : "completed",
+      refs: { ...existing?.refs, event: event.event },
+      data: { ...existing?.data, lastEvent: event.event, internal: Boolean(event.internal) },
+      startedAt: existing?.startedAt || (started ? now : undefined),
+      endedAt: started ? null : now,
+      error: failed ? event.error : null,
+      updates: (existing?.updates || 0) + (started ? 1 : 0),
+    });
   } else if (event.type === "review.requested" || event.type === "review.decided") {
     const review = run.reviews[event.key];
     const id = review?.nodeId || `review/${event.key}`;

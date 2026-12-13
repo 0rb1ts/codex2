@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { connect as connectSocket } from "node:net";
@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import WebSocket from "../vendor/websocket.cjs";
 import { atomicJson, readJson } from "./store.mjs";
 import { appendEvent, readEvents, readPreviousEvents } from "./events.mjs";
-import { architectInstructions, architectTools } from "./team.mjs";
+import { soloInstructions, soloTools } from "./team.mjs";
 
 function imageInputs(images) {
   if (images === undefined) return [];
@@ -22,6 +22,18 @@ function imageInputs(images) {
     if (url.length > 2.2 * 1024 * 1024 || total > 6 * 1024 * 1024) throw new Error("Image attachments exceed the size limit");
     return { type: "image", url, detail: "auto" };
   });
+}
+
+export function sandboxPolicy(mode) {
+  if (mode === undefined || mode === null || mode === "") return undefined;
+  if (mode === "read-only") return { type: "readOnly" };
+  if (mode === "workspace-write") return { type: "workspaceWrite" };
+  if (mode === "danger-full-access") return { type: "dangerFullAccess" };
+  throw new Error("Unknown sandbox mode");
+}
+
+export function approvalForSandbox(mode) {
+  return sandboxPolicy(mode)?.type === "dangerFullAccess" ? "never" : "on-request";
 }
 
 export class CodexClient extends EventEmitter {
@@ -48,7 +60,7 @@ export class CodexClient extends EventEmitter {
     for (const workflow of store.list()) {
       try {
         const binding = readJson(join(store.directory(workflow.id), "binding.json"));
-        for (const role of ["architect", "builder", "benchmark", "regression"]) {
+        for (const role of ["designer", "architect", "builder", "benchmark", "regression"]) {
           if (binding[role]) this.known.set(binding[role], { workflowId: workflow.id, role });
         }
       } catch {}
@@ -119,7 +131,7 @@ export class CodexClient extends EventEmitter {
       await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); socket.once("close", () => reject(new Error("Codex2 closed before initialization"))); });
     }
     try {
-      await this.request("initialize", { clientInfo: { name: "codex-design", version: "0.5.0" }, capabilities: { experimentalApi: true } });
+      await this.request("initialize", { clientInfo: { name: "codex-design", version: "0.6.0" }, capabilities: { experimentalApi: true } });
       this.send({ method: "initialized" });
     } catch (error) { disconnected(error); throw error; }
   }
@@ -212,7 +224,8 @@ export class CodexClient extends EventEmitter {
 
   async newThread(workflowId, { cwd, instructions, model, sandbox = "workspace-write", role = "worker", runId, dynamicTools } = {}) {
     await this.connect();
-    const response = await this.request("thread/start", { cwd, sandbox, approvalPolicy: "on-request", threadSource: `codex_design_${role}`, ...(model ? { model } : {}), ...(instructions ? { developerInstructions: instructions } : {}), ...(dynamicTools ? { dynamicTools } : {}) });
+    sandboxPolicy(sandbox);
+    const response = await this.request("thread/start", { cwd, sandbox, approvalPolicy: approvalForSandbox(sandbox), threadSource: `codex_design_${role}`, ...(model ? { model } : {}), ...(instructions ? { developerInstructions: instructions } : {}), ...(dynamicTools ? { dynamicTools } : {}) });
     const threadId = response.thread.id;
     this.settings.set(threadId, { model: response.model || model || null, effort: response.reasoningEffort || null });
     this.known.set(threadId, { workflowId, role, ...(runId ? { runId } : {}) });
@@ -227,6 +240,10 @@ export class CodexClient extends EventEmitter {
     const opening = (async () => {
       const path = join(this.store.directory(workflowId), "binding.json");
       const binding = readJson(path);
+      if (role === "designer" && !binding.mode && binding.designer) {
+        binding.legacyDesigner ||= binding.designer;
+        delete binding.designer;
+      }
       let threadId = binding[role];
       if (role === "architect" && !threadId && binding.designer) binding.legacyDesigner ||= binding.designer;
       if (!threadId) {
@@ -241,6 +258,37 @@ export class CodexClient extends EventEmitter {
     this.threadOpenings.set(key, opening);
     try { return await opening; }
     finally { this.threadOpenings.delete(key); }
+  }
+
+  forgetThread(threadId) {
+    if (!threadId) return;
+    let eventPath = null;
+    try { eventPath = this.eventPath(threadId); } catch {}
+    if (eventPath) {
+      rmSync(eventPath, { force: true });
+      rmSync(eventPath.replace(/\.jsonl$/, ".usage.json"), { force: true });
+    }
+    const active = this.active.get(threadId);
+    if (active) {
+      try { active.reject(Object.assign(new Error("The team conversation was reset"), { turnStatus: "interrupted" })); } catch {}
+      this.active.delete(threadId);
+    }
+    for (const [id, approval] of this.approvals) if (approval.threadId === threadId) this.approvals.delete(id);
+    this.settings.delete(threadId);
+    this.usage.delete(threadId);
+    this.loaded.delete(threadId);
+    this.loading.delete(threadId);
+    this.known.delete(threadId);
+  }
+
+  async deleteThread(threadId) {
+    if (!threadId || !this.known.has(threadId)) return false;
+    try { await this.stop(threadId); } catch {}
+    try { await this.request("thread/unsubscribe", { threadId }, { timeout: 5000 }); } catch {}
+    let deleted = false;
+    try { await this.request("thread/delete", { threadId }, { timeout: 10000 }); deleted = true; } catch {}
+    this.forgetThread(threadId);
+    return deleted;
   }
 
   async load(threadId) {
@@ -270,16 +318,20 @@ export class CodexClient extends EventEmitter {
     }
   }
 
-  async message(threadId, text, { model, effort, wait = false, images } = {}) {
+  async message(threadId, text, { model, effort, wait = false, images, sandbox, additionalContext, clientUserMessageId } = {}) {
     const attachments = imageInputs(images);
     if (typeof text !== "string" || (!text.trim() && !attachments.length)) throw new Error("A message is required");
+    if (additionalContext !== undefined && (additionalContext === null || typeof additionalContext !== "object" || Array.isArray(additionalContext))) {
+      throw new Error("Additional context must be an object keyed by source");
+    }
+    const context = additionalContext && Object.keys(additionalContext).length ? additionalContext : undefined;
     await this.load(threadId);
     const input = [...(text.trim() ? [{ type: "text", text, text_elements: [] }] : []), ...attachments];
     const current = this.active.get(threadId);
     if (current) {
       if (wait) throw new Error("This conversation already has an active turn");
       if (!current.turnId) throw new Error("The turn is still starting; wait a moment before steering it");
-      await this.request("turn/steer", { threadId, expectedTurnId: current.turnId, input });
+      await this.request("turn/steer", { threadId, expectedTurnId: current.turnId, input, ...(clientUserMessageId ? { clientUserMessageId } : {}), ...(context ? { additionalContext: context } : {}) });
       return { threadId, turnId: current.turnId, steered: true };
     }
     let resolve;
@@ -289,7 +341,8 @@ export class CodexClient extends EventEmitter {
     const active = { resolve, reject, promise, text: "", turnId: null, baseline: this.usage.get(threadId)?.total || null };
     this.active.set(threadId, active);
     try {
-      const response = await this.request("turn/start", { threadId, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+      const policy = sandboxPolicy(sandbox);
+      const response = await this.request("turn/start", { threadId, input, ...(clientUserMessageId ? { clientUserMessageId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(policy ? { sandboxPolicy: policy, approvalPolicy: approvalForSandbox(sandbox) } : {}), ...(context ? { additionalContext: context } : {}) });
       this.settings.set(threadId, { ...this.settings.get(threadId), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
       active.turnId ||= response.turn.id;
       return wait ? await promise : { threadId, turnId: active.turnId, steered: false };
@@ -310,6 +363,18 @@ export class CodexClient extends EventEmitter {
   async compact(threadId) {
     await this.load(threadId);
     return this.request("thread/compact/start", { threadId });
+  }
+
+  async revert(threadId, beforeTurnId) {
+    if (!this.known.has(threadId)) throw new Error("Unknown workbench conversation");
+    if (typeof beforeTurnId !== "string" || !beforeTurnId) throw new Error("Choose a turn to rewind before");
+    if (this.active.has(threadId)) throw new Error("Stop the current turn before rewinding this conversation");
+    await this.load(threadId);
+    const result = await this.request("thread/revert", { threadId, beforeTurnId });
+    rmSync(this.eventPath(threadId), { force: true });
+    for (const [id, approval] of this.approvals) if (approval.threadId === threadId) this.approvals.delete(id);
+    this.emit("change", { kind: "agent", threadId, method: "thread/reverted", reverted: true, ...this.known.get(threadId) });
+    return result || { threadId, beforeTurnId };
   }
 
   async modelSettings({ workflowId, threadId, role = "designer" } = {}) {
@@ -354,12 +419,12 @@ export class CodexClient extends EventEmitter {
   }
 
   async designer(workflowId, text, options = {}) {
-    const threadId = await this.ensureThread(workflowId, "architect", {
+    const threadId = await this.ensureThread(workflowId, "designer", {
       cwd: this.store.directory(workflowId),
-      role: "architect",
+      role: "designer",
       model: options.model,
-      instructions: architectInstructions,
-      dynamicTools: architectTools,
+      instructions: soloInstructions,
+      dynamicTools: soloTools,
     });
     return this.message(threadId, text, options);
   }

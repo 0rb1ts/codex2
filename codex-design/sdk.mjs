@@ -2,10 +2,17 @@ export function defineWorkflow(definition) {
   if (!definition || typeof definition.run !== "function") {
     throw new Error("defineWorkflow requires a run(ctx, input) function");
   }
+  if (definition.persistent !== undefined && typeof definition.persistent !== "boolean") {
+    throw new Error("persistent must be a boolean");
+  }
+  if (definition.handle !== undefined && typeof definition.handle !== "function") {
+    throw new Error("handle must be a function");
+  }
   return definition;
 }
 
 export async function parallel(items, worker, { concurrency = 2, signal } = {}) {
+  if (typeof concurrency === "function") concurrency = concurrency();
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) {
     throw new Error("concurrency must be an integer between 1 and 32");
   }

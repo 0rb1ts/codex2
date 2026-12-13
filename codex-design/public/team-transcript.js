@@ -552,8 +552,10 @@ import { renderMarkdown } from "./markdown.js";
           continue;
         }
         const html = render(entry, options);
-        const actions = copyable && entry.turnId && !entry.pending && !entry.failed && !entry.live
-          ? `<div class="record-actions" role="group" aria-label="Record actions"><button type="button" class="icon-button" data-copy-message title="Copy message" aria-label="Copy message">${symbol("copy")}</button></div>`
+        const ready = entry.turnId && !entry.pending && !entry.failed && !entry.live;
+        const rewindable = ready && item.type === "userMessage" && !entry.steer && options.turns?.get(entry.turnId)?.status !== "inProgress";
+        const actions = (copyable && ready) || rewindable
+          ? `<div class="record-actions" role="group" aria-label="Record actions">${copyable && ready ? `<button type="button" class="icon-button" data-copy-message title="Copy message" aria-label="Copy message">${symbol("copy")}</button>` : ""}${rewindable ? `<button type="button" class="icon-button" data-rewind-entry="${escape(id)}" title="Rewind before this turn" aria-label="Rewind before this turn">${symbol("undo")}</button>` : ""}</div>`
           : "";
         if (record.html !== html + actions || record.renderingRevision !== renderingRevision) {
           const disclosures = new Map([...record.node.querySelectorAll("details[data-disclosure]")].map((node) => [node.dataset.disclosure, { open: node.open, manual: node.dataset.manualOpen }]));

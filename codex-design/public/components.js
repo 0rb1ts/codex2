@@ -1,7 +1,7 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 export const printable = value => typeof value === "string" ? value : value === undefined ? "No data yet." : JSON.stringify(value, null, 2);
 
-export function renderPanels(root, ui, { outputs = {}, events = [], preview = false, busy = false, onRun } = {}) {
+export function renderPanels(root, ui, { outputs = {}, events = [], preview = false, busy = false, canEvent = false, canControl = false, onRun, onEvent, onControl } = {}) {
   const primary = ui.panels.find(panel => panel.type === "document") || ui.panels.find(panel => panel.type === "table") || ui.panels.find(panel => panel.type === "cards");
   const existing = new Map([...root.querySelectorAll(".app-card[data-panel]")].map(element => [element.dataset.panel, element]));
   const groups = Object.fromEntries(["summary", "content", "configuration"].map(name => {
@@ -29,7 +29,7 @@ export function renderPanels(root, ui, { outputs = {}, events = [], preview = fa
       element.dataset.type = panel.type;
       element.dataset.primary = String(panel.id === primary?.id);
       element.dataset.signature = signature;
-      element.innerHTML = `<header><div><span class="component-label">${escape({ document: "DOCUMENT", table: "DATA", cards: "CANDIDATES", form: "RUN CONFIGURATION", metrics: "AT A GLANCE", logs: "EXECUTION LOG" }[panel.type])}</span><h2>${escape(panel.title)}</h2></div>${["document", "table", "cards"].includes(panel.type) ? `<button type="button" class="icon-button panel-copy" title="Copy ${escape(panel.title)}" aria-label="Copy ${escape(panel.title)}">${icon("copy")}</button>` : ""}</header><div class="component-body"></div>`;
+      element.innerHTML = `<header><div><span class="component-label">${escape(panel.type === "form" ? panel.mode === "custom" ? "CUSTOM" : panel.mode === "event" ? "EVENT INPUT" : panel.mode === "control" ? "RUNTIME CONTROLS" : "RUN CONFIGURATION" : { document: "DOCUMENT", table: "DATA", cards: "CANDIDATES", metrics: "AT A GLANCE", logs: "EXECUTION LOG" }[panel.type])}</span><h2>${escape(panel.title)}</h2></div>${["document", "table", "cards"].includes(panel.type) ? `<button type="button" class="icon-button panel-copy" title="Copy ${escape(panel.title)}" aria-label="Copy ${escape(panel.title)}">${icon("copy")}</button>` : ""}</header><div class="component-body"></div>`;
       const copy = element.querySelector(".panel-copy");
       if (copy) copy.onclick = async () => {
         try { await navigator.clipboard.writeText(printable(element.panelValue)); copy.title = "Copied"; }
@@ -46,8 +46,10 @@ export function renderPanels(root, ui, { outputs = {}, events = [], preview = fa
     element.panelValue = value;
     element.dataset.primary = String(panel.id === primary?.id);
     if (panel.type === "form") {
+      const eventMode = panel.mode === "event";
+      const controlMode = panel.mode === "control";
       if (!content.firstChild) {
-        content.innerHTML = `<form class="workflow-form"><details class="run-configuration"><summary>Run settings<span>${panel.fields.length} ${panel.fields.length === 1 ? "parameter" : "parameters"}</span></summary><div class="workflow-fields">${panel.fields.map(field => field.type === "checkbox" ? `<label class="checkbox-field"><input name="${escape(field.name)}" type="checkbox" ${field.value ? "checked" : ""}><span>${escape(field.label || field.name)}</span></label>` : `<label>${escape(field.label || field.name)}${field.type === "textarea" ? `<textarea name="${escape(field.name)}" rows="4">${escape(field.value || "")}</textarea>` : `<input name="${escape(field.name)}" type="${escape(field.type)}" value="${escape(field.value ?? "")}">`}</label>`).join("")}</div></details><footer><span>${preview ? "Preview only · no execution" : "Start a new run with these settings"}</span><button class="primary" type="submit">${icon("play")}${escape(panel.submitLabel || "Run")}</button></footer></form>`;
+        content.innerHTML = `<form class="workflow-form"><details class="run-configuration"><summary>${controlMode ? "Runtime controls" : eventMode ? "Event input" : "Run settings"}<span>${panel.fields.length} ${panel.fields.length === 1 ? "parameter" : "parameters"}</span></summary><div class="workflow-fields">${panel.fields.map(field => field.type === "checkbox" ? `<label class="checkbox-field"><input name="${escape(field.name)}" type="checkbox" ${field.value ? "checked" : ""}><span>${escape(field.label || field.name)}</span></label>` : `<label>${escape(field.label || field.name)}${field.type === "textarea" ? `<textarea name="${escape(field.name)}" rows="4">${escape(field.value || "")}</textarea>` : `<input name="${escape(field.name)}" type="${escape(field.type)}" value="${escape(field.value ?? "")}">`}</label>`).join("")}</div></details><footer><span>${preview ? "Preview only · no execution" : controlMode ? "Persist for the selected instance; applied live when running" : eventMode ? "Queue for the selected persistent instance" : "Start a new run with these settings"}</span><button class="primary" type="submit">${icon(controlMode ? "sliders" : eventMode ? "send" : "play")}${escape(panel.submitLabel || (controlMode ? "Apply controls" : eventMode ? "Send event" : "Run"))}</button></footer></form>`;
         const settings = content.querySelector("details");
         settings.querySelector("summary").addEventListener("click", () => { settings.dataset.userToggled = "true"; });
         settings.querySelector(".workflow-fields").addEventListener("focusin", () => { settings.dataset.userToggled = "true"; });
@@ -58,7 +60,9 @@ export function renderPanels(root, ui, { outputs = {}, events = [], preview = fa
             const control = event.target.elements.namedItem(field.name);
             input[field.name] = field.type === "checkbox" ? control.checked : field.type === "number" ? control.value === "" ? null : Number(control.value) : control.value;
           }
-          onRun?.(input, panel.action || null);
+          if (controlMode) onControl?.(input, panel);
+          else if (eventMode) onEvent?.(input, panel);
+          else onRun?.(input, panel.action || null);
         });
       }
       const settings = content.querySelector("details");
@@ -67,7 +71,7 @@ export function renderPanels(root, ui, { outputs = {}, events = [], preview = fa
         const mainValue = primary && (preview ? ui.preview || {} : outputs)[primary.source || primary.id];
         settings.open = !narrow || mainValue == null || mainValue === "";
       }
-      content.querySelector("button[type=submit]").disabled = preview || busy;
+      content.querySelector("button[type=submit]").disabled = preview || (controlMode ? !canControl : eventMode ? !canEvent : busy);
       continue;
     }
     const payload = panel.type === "logs" ? events.slice(-80) : value;

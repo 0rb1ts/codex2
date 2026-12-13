@@ -10,6 +10,7 @@ import { DesignTeam } from "./team.mjs";
 import { listDirectories } from "./directories.mjs";
 import { listRunFiles, readRunFile, writeRunFile } from "./run-files.mjs";
 import { openInEditor } from "./editor.mjs";
+import { buildCustomDocument } from "./custom.mjs";
 
 const publicFiles = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -90,6 +91,9 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
   const token = randomBytes(32).toString("hex");
   const clients = new Set();
   const watched = new Map();
+  const customAssets = new Map();
+  const customTokens = new Map();
+  let customOrigin;
   let origin;
   let closing = false;
   const broadcast = value => {
@@ -98,11 +102,49 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
   runtime.on("change", broadcast);
   codex.on("change", broadcast);
   const json = (response, value, status = 200) => { response.writeHead(status, { "content-type": "application/json; charset=utf-8" }); response.end(JSON.stringify(value)); };
+  const customUrl = (kind, id) => {
+    const key = `${kind}:${id}`;
+    let customToken = customTokens.get(key);
+    if (!customToken) {
+      customToken = randomBytes(16).toString("hex");
+      customTokens.set(key, customToken);
+      customAssets.set(customToken, { kind, id });
+    }
+    return `${customOrigin}/custom/${customToken}`;
+  };
+  const customServer = createServer((request, response) => {
+    response.setHeader("cache-control", "no-store");
+    response.setHeader("x-content-type-options", "nosniff");
+    response.setHeader("referrer-policy", "no-referrer");
+    response.setHeader("content-security-policy", `default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src * data: blob:; img-src * data: blob:; media-src * data: blob:; font-src * data:; frame-src * data: blob:; form-action *; worker-src * data: blob:; frame-ancestors ${origin || "http://127.0.0.1:*"}`);
+    if (request.method !== "GET" && request.method !== "HEAD") { response.writeHead(405); response.end(); return; }
+    const path = decodeURIComponent(new URL(request.url, customOrigin).pathname);
+    const match = path.match(/^\/custom\/([a-f0-9]{32})$/);
+    const asset = match && customAssets.get(match[1]);
+    if (!asset) { response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); response.end("Custom application not found"); return; }
+    try {
+      const html = asset.kind === "run" ? runtime.customHTML(asset.id) : buildCustomDocument(store.read(asset.id).files, store.read(asset.id).ui);
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(request.method === "HEAD" ? undefined : html);
+    } catch (error) {
+      response.writeHead(asset.kind === "run" ? 409 : 404, { "content-type": "text/plain; charset=utf-8" });
+      response.end(error.message);
+    }
+  });
+  try {
+    await new Promise((resolve, reject) => { customServer.once("error", reject); customServer.listen(0, "127.0.0.1", resolve); });
+    customOrigin = `http://127.0.0.1:${customServer.address().port}`;
+  } catch (error) {
+    rmSync(lockPath, { force: true });
+    await runtime.close();
+    await codex.close();
+    throw error;
+  }
   const server = createServer(async (request, response) => {
     response.setHeader("cache-control", "no-store");
     response.setHeader("x-content-type-options", "nosniff");
     response.setHeader("referrer-policy", "no-referrer");
-    response.setHeader("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    response.setHeader("content-security-policy", `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-src 'self' ${customOrigin}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     try {
       if (request.headers.host !== new URL(origin).host || (request.headers.origin && request.headers.origin !== origin)) throw Object.assign(new Error("Local workbench origin required"), { status: 403 });
       if (!["GET", "HEAD"].includes(request.method)) {
@@ -113,7 +155,7 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
       const path = decodeURIComponent(url.pathname);
       const method = request.method;
       if (method === "GET" && path === "/healthz") return json(response, { instance, product: "codex-design" });
-      if (method === "GET" && path === "/api/bootstrap") return json(response, { token, workflows: store.list(), instances: runtime.listAll(), version: "0.5.0", capabilities: { sdk: 1, flowGraph: 1, supervisor: true, pauseDispatch: true, team: true, teamRoles: ["architect", "builder", "benchmark", "regression"], teamState: true, instances: true, nodeReplay: true, instanceFiles: true, components: ["document", "table", "cards", "metrics", "logs", "form"], maxAgentsPerRun: 4, customFrontend: false } });
+      if (method === "GET" && path === "/api/bootstrap") return json(response, { token, workflows: store.list(), instances: runtime.listAll(), version: "0.6.0", capabilities: { sdk: 1, flowGraph: 1, supervisor: true, pauseDispatch: true, soloDesign: true, designModes: ["solo", "team"], soloRole: "designer", team: true, teamRoles: ["architect", "builder", "benchmark", "regression"], teamState: true, schedules: true, instances: true, nodeReplay: true, instanceFiles: true, components: ["document", "table", "cards", "metrics", "logs", "form"], maxAgentsPerRun: 4, customFrontend: true } });
       if (method === "GET" && path === "/api/directories") {
         if (request.headers["x-design-token"] !== token) throw Object.assign(new Error("Workbench session token required"), { status: 403 });
         return json(response, await listDirectories(url.searchParams.get("path"), url.searchParams.get("prefix") || ""));
@@ -157,9 +199,37 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         const names = new Map(store.list().map(workflow => [workflow.id, workflow.name]));
         return json(response, runtime.listAll().map(run => ({ ...run, workflowName: names.get(run.workflowId) || run.workflowId })));
       }
-      let match = path.match(/^\/api\/workflows\/([^/]+)(?:\/(file|export|message|runs|team|open-editor))?$/);
+      let match = path.match(/^\/api\/workflows\/([^/]+)\/team\/reset$/);
+      if (match && method === "POST") {
+        const input = await body(request);
+        const result = await team.reset(match[1], { roles: input.roles, includeState: input.includeState === true });
+        broadcast({ kind: "workflow", workflowId: match[1] });
+        return json(response, result);
+      }
+      match = path.match(/^\/api\/workflows\/([^/]+)\/team\/sandbox$/);
+      if (match && method === "POST") {
+        const input = await body(request);
+        const result = team.setSandbox(match[1], input.role || (team.mode(match[1]) === "solo" ? "designer" : "architect"), input.sandbox);
+        broadcast({ kind: "workflow", workflowId: match[1] });
+        return json(response, { ...result, status: await team.status(match[1]) });
+      }
+      match = path.match(/^\/api\/workflows\/([^/]+)\/team\/mode$/);
+      if (match && method === "POST") {
+        const input = await body(request);
+        const result = await team.setMode(match[1], input.mode);
+        broadcast({ kind: "workflow", workflowId: match[1] });
+        return json(response, result);
+      }
+      match = path.match(/^\/api\/workflows\/([^/]+)(?:\/(file|export|message|runs|team|open-editor))?$/);
       if (match) {
         const [, id, action] = match;
+        if (method === "PATCH" && !action) {
+          const input = await body(request);
+          const workflow = store.rename(id, input.name);
+          broadcast({ kind: "registry" });
+          broadcast({ kind: "workflow", workflowId: id });
+          return json(response, workflow.ui?.mode === "custom" ? { ...workflow, customUrl: customUrl("workflow", id) } : workflow);
+        }
         if (method === "DELETE" && !action) {
           store.read(id);
           const status = await team.status(id);
@@ -172,13 +242,13 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         if (method === "GET" && !action) {
           const workflow = store.read(id);
           watched.set(id, { revision: workflow.revision, until: Date.now() + 90000 });
-          return json(response, workflow);
+          return json(response, workflow.ui?.mode === "custom" ? { ...workflow, customUrl: customUrl("workflow", id) } : workflow);
         }
         if (method === "PUT" && action === "file") {
           const input = await body(request);
           const workflow = store.updateFile(id, input.name, input.content, input.revision);
           broadcast({ kind: "workflow", workflowId: id });
-          return json(response, workflow);
+          return json(response, workflow.ui?.mode === "custom" ? { ...workflow, customUrl: customUrl("workflow", id) } : workflow);
         }
         if (method === "GET" && action === "export") {
           response.setHeader("content-disposition", `attachment; filename="${id}.design.json"`);
@@ -187,9 +257,9 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         if (method === "GET" && action === "team") return json(response, await team.status(id));
         if (method === "POST" && action === "message") {
           const input = await body(request);
-          const role = input.role || "architect";
-          if (!["architect", "builder", "benchmark", "regression"].includes(role)) throw new Error("Choose the Lead, builder, benchmark or regression teammate");
-          const result = await team.message(id, role, input.text, { model: input.model, effort: input.effort, images: input.images });
+          const role = input.role || (team.mode(id) === "solo" ? "designer" : "architect");
+          if (!["designer", "architect", "builder", "benchmark", "regression"].includes(role)) throw new Error("Choose the designer, Lead, builder, benchmark or regression teammate");
+          const result = await team.message(id, role, input.text, { model: input.model, effort: input.effort, images: input.images, sandbox: input.sandbox, clientUserMessageId: input.clientUserMessageId });
           broadcast({ kind: "workflow", workflowId: id });
           return json(response, result);
         }
@@ -197,12 +267,37 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         if (method === "GET" && action === "runs") return json(response, runtime.list(id));
         if (method === "POST" && action === "runs") return json(response, runtime.start(id, await body(request)), 201);
       }
-      match = path.match(/^\/api\/runs\/([^/]+)(?:\/(events|stop|resume|review|pause|continue|supervisor|supervision|rerun|replay|node-message|files|open-editor))?$/);
+      match = path.match(/^\/api\/runs\/([^/]+)\/schedules(?:\/([^/]+))?$/);
+      if (match) {
+        const [, id, scheduleId] = match;
+        if (method === "GET" && !scheduleId) return json(response, runtime.listSchedules(id));
+        if (method === "POST" && !scheduleId) return json(response, runtime.upsertSchedule(id, await body(request)), 201);
+        if (method === "DELETE" && scheduleId) return json(response, runtime.removeSchedule(id, scheduleId));
+      }
+      if (method === "POST" && path === "/api/runs/delete") {
+        const input = await body(request);
+        return json(response, runtime.deleteMany(input.ids));
+      }
+      match = path.match(/^\/api\/runs\/([^/]+)(?:\/(events|queue|controls|stop|resume|review|pause|continue|supervisor|supervision|rerun|replay|node-message|files|open-editor))?$/);
       if (match) {
         const [, id, action] = match;
-        if (method === "GET" && !action) return json(response, runtime.read(id));
+        if (method === "GET" && !action) {
+          const run = runtime.read(id);
+          return json(response, run.ui?.mode === "custom" ? { ...run, customUrl: customUrl("run", id) } : run);
+        }
         if (method === "DELETE" && !action) return json(response, runtime.delete(id));
         if (method === "GET" && action === "events") return json(response, runtime.events(id, Number(url.searchParams.get("after") || 0), { tail: url.searchParams.has("tail"), ...(url.searchParams.has("before") ? { before: Number(url.searchParams.get("before")) } : {}) }));
+        if (method === "POST" && action === "events") {
+          const input = await body(request);
+          return json(response, runtime.injectEvent(id, { event: input.event, node: input.node, data: input.data }));
+        }
+        if (method === "GET" && action === "queue") return json(response, runtime.queueSnapshot(id, { limit: Number(url.searchParams.get("limit") || 200) }));
+        if (method === "DELETE" && action === "queue") return json(response, runtime.clearEventQueue(id));
+        if (method === "POST" && action === "controls") return json(response, runtime.setControls(id, (await body(request)).values));
+        if (method === "GET" && action === "controls") {
+          const run = runtime.read(id);
+          return json(response, { controls: run.controls || {}, controlledAt: run.controlledAt || null, history: run.controlHistory || [] });
+        }
         if (method === "POST" && action === "stop") return json(response, runtime.stop(id));
         if (method === "POST" && action === "resume") return json(response, runtime.resume(id, await body(request)));
         if (method === "POST" && action === "rerun") return json(response, runtime.rerun(id), 201);
@@ -235,10 +330,10 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         if (method === "POST" && action === "supervision") return json(response, supervisor.configure(id, await body(request)));
         if (method === "POST" && action === "supervisor") {
           const input = await body(request);
-          return json(response, await supervisor.message(id, input.text, { model: input.model, effort: input.effort, images: input.images }));
+          return json(response, await supervisor.message(id, input.text, { model: input.model, effort: input.effort, images: input.images, clientUserMessageId: input.clientUserMessageId }));
         }
       }
-      match = path.match(/^\/api\/agents\/([^/]+)\/(message|stop|events|turns|usage|open|compact)$/);
+      match = path.match(/^\/api\/agents\/([^/]+)\/(message|stop|events|turns|usage|open|compact|revert)$/);
       if (match) {
         const [, id, action] = match;
         if (method === "GET" && action === "usage") return json(response, { tokenUsage: codex.usageFor(id) });
@@ -252,9 +347,13 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
         if (method === "POST" && action === "open") { await codex.load(id); return json(response, { opened: true }); }
         if (method === "POST" && action === "message") {
           const input = await body(request);
-          return json(response, await codex.message(id, input.text, { images: input.images }));
+          return json(response, await codex.message(id, input.text, { images: input.images, model: input.model, effort: input.effort, sandbox: input.sandbox, clientUserMessageId: input.clientUserMessageId }));
         }
         if (method === "POST" && action === "compact") return json(response, await codex.compact(id));
+        if (method === "POST" && action === "revert") {
+          const input = await body(request);
+          return json(response, await codex.revert(id, input.beforeTurnId));
+        }
         if (method === "POST" && action === "stop") { await codex.stop(id); return json(response, { stopped: true }); }
       }
       match = path.match(/^\/api\/approvals\/([^/]+)$/);
@@ -309,6 +408,9 @@ export async function serve(store, { port = 4180, codex = new CodexClient(store)
       await runtime.close();
       await codex.close();
       await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
+      await new Promise(resolve => { customServer.close(resolve); customServer.closeIdleConnections(); });
+      customAssets.clear();
+      customTokens.clear();
       codex.off("change", broadcast);
       runtime.off("change", broadcast);
       rmSync(lockPath, { force: true });

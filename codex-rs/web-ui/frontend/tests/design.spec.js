@@ -81,7 +81,13 @@ test('requirements are editable functional presets with relationships, dragging 
   await page.locator('#graph-scroll').hover();
   await page.mouse.wheel(0, -120);
   await expect(page.locator('#zoom-label')).toHaveText('115%');
+  const movedLeft = await block.evaluate(element => parseFloat(element.style.left));
   await page.getByRole('button', { name: 'Arrange blocks', exact: true }).click();
+  await expect.poll(() => block.evaluate(element => parseFloat(element.style.left))).not.toBe(movedLeft);
+  await expect(page.locator('#arrange-graph')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#arrange-graph').click();
+  await expect.poll(() => block.evaluate(element => parseFloat(element.style.left))).toBe(movedLeft);
+  await expect(page.locator('#arrange-graph')).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Fit graph', exact: true }).click();
   await expect(page.locator('[data-tab=preview]')).toHaveAttribute('aria-selected', 'false');
   await page.screenshot({ path: testInfo.outputPath('requirements-canvas-desktop.png') });
@@ -543,7 +549,7 @@ test('source IDE lists and highlights YAML and TOML configuration files', async 
 test('standalone live graph grows task nodes, exposes results and worker chats, and restores after refresh', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1840, height: 1100 });
   const { id, directory, errors } = await create(page);
-  await writeFile(join(directory, 'flow.json'), JSON.stringify({ nodes: [{ id: 'discover', kind: 'task', title: 'Discover articles' }, { id: 'readers', kind: 'parallel', title: 'Independent readers' }, { id: 'review/accept', kind: 'review', title: 'Accept the results' }, { id: 'output/report', kind: 'artifact', title: 'Final report' }], edges: [{ from: 'discover', to: 'readers' }, { from: 'readers', to: 'review/accept' }, { from: 'review/accept', to: 'output/report', kind: 'data' }] }));
+  await writeFile(join(directory, 'flow.json'), JSON.stringify({ nodes: [{ id: 'discover', kind: 'task', title: 'Discover articles' }, { id: 'readers', kind: 'parallel', title: 'Independent readers', controls: [{ key: 'readersParallelism', label: 'Parallel workers', type: 'range', min: 1, max: 16, step: 1, value: 2 }] }, { id: 'review/accept', kind: 'review', title: 'Accept the results' }, { id: 'output/report', kind: 'artifact', title: 'Final report' }], edges: [{ from: 'discover', to: 'readers' }, { from: 'readers', to: 'review/accept' }, { from: 'review/accept', to: 'output/report', kind: 'data' }] }));
   await writeFile(join(directory, 'workflow.ts'), `import {defineWorkflow} from './sdk.mjs';export default defineWorkflow({async run(ctx){
     const items=await ctx.step('discover',()=>['a','b']);
     await ctx.parallel(items,async item=>{const node=await ctx.graph.node('article-'+item,{title:'Article '+item,after:'discover'});const result=await ctx.step('summary-'+item,()=>ctx.agent({key:'reader-'+item,cwd:'.',maxToolCalls:2,prompt:'Summarize article '+item}),{node});await ctx.publish('summary-'+item,result.text,{from:node});},{key:'readers',concurrency:2});
@@ -564,6 +570,12 @@ test('standalone live graph grows task nodes, exposes results and worker chats, 
   const search = page.locator('#app-flow .flow-search input');
   await search.fill('Independent readers');
   await page.locator('#app-flow .flow-search-results [data-flow-jump=readers]').click();
+  await expect(page.locator('#app-flow [data-node-controls]')).toBeVisible();
+  await page.locator('#app-flow [data-node-controls] input[name=readersParallelism]').fill('6');
+  const controlRequest = page.waitForResponse(response => response.request().method() === 'POST' && /\/runs\/[^/]+\/controls$/.test(new URL(response.url()).pathname));
+  await page.locator('#app-flow [data-node-controls] button[type=submit]').click();
+  expect((await controlRequest).status()).toBe(200);
+  await expect(page.locator('#app-flow [data-flow-controls-status]')).toContainText('Applied live');
   await page.locator('#app-flow [data-flow-group]').click();
   await expect(page.locator('#app-flow [data-flow-node="article-a"]')).toHaveCount(0);
   await search.fill('Article a');
@@ -665,6 +677,28 @@ test('designer uses native conversation, updates preview live and exposes tools 
   expect(errors).toEqual([]);
 });
 
+test('new designs start with one designer and can switch to the optional team', async ({ page }) => {
+  const { directory, errors } = await create(page);
+  await expect(page.locator('#agent-mode')).toHaveText('Solo');
+  await expect(page.locator('#agent-role')).toHaveText('WORKFLOW DESIGNER');
+  await expect(page.locator('#team-strip')).toBeHidden();
+  await expect(page.locator('#role-designer')).toBeHidden();
+  const solo = JSON.parse(await readFile(join(directory, 'binding.json'), 'utf8'));
+  expect(solo.mode).toBe('solo');
+
+  await page.locator('#agent-mode').click();
+  await expect(page.locator('#agent-mode')).toHaveText('Team');
+  await expect(page.locator('#agent-role')).toHaveText('DESIGN LEAD');
+  await expect(page.locator('#team-strip')).toBeVisible();
+  const team = JSON.parse(await readFile(join(directory, 'binding.json'), 'utf8'));
+  expect(team.mode).toBe('team');
+
+  await page.locator('#agent-mode').click();
+  await expect(page.locator('#agent-mode')).toHaveText('Solo');
+  await expect(page.locator('#agent-role')).toHaveText('WORKFLOW DESIGNER');
+  expect(errors).toEqual([]);
+});
+
 test('model picker shows real defaults, supports catalog and custom models, and preserves choices on refresh', async ({ page }, testInfo) => {
   const { errors } = await create(page);
   const model = page.locator('#model');
@@ -744,6 +778,19 @@ test('standalone workflow app runs without the editor and shows saved execution'
   await page.getByRole('button', { name: 'Execution', exact: true }).click();
   await expect(page.locator('#app-execution')).toContainText('welcome');
   await page.screenshot({ path: testInfo.outputPath('standalone-app.png') });
+  const runId = new URL(page.url()).searchParams.get('run');
+  await expect(page.locator('#app-fullscreen')).toHaveAttribute('href', `/apps/${id}/full?run=${runId}`);
+  await page.goto(`${origin}/apps/${id}/full?run=${runId}`);
+  await expect(page.locator('body')).toHaveClass(/app-fullscreen/);
+  await expect(page.locator('.app-run-toolbar')).toBeHidden();
+  await expect(page.locator('.app-instance-rail')).toBeHidden();
+  await expect(page.locator('#app-panels')).toBeVisible();
+  await expect(page.locator('#app-panels [data-panel=result]')).toContainText('Hello from standalone');
+  await page.goto(`${origin}/apps/${id}/full`);
+  await expect(page.locator('body')).toHaveClass(/app-fullscreen/);
+  await expect(page.locator('#app-run-status')).toHaveText('Template');
+  await expect(page.locator('#app-panels')).toBeVisible();
+  await expect(page.locator('.app-run-toolbar')).toBeHidden();
   expect(errors).toEqual([]);
 });
 
@@ -1135,46 +1182,70 @@ test('functional presets retain their visual type without implying execution or 
   expect(errors).toEqual([]);
 });
 
-test('blueprint phases move, copy, ungroup and undo as a coherent set of ideas', async ({ page }) => {
-  const { readGraph, errors } = await canvasFixture(page);
-  await page.locator('[data-block=a]').click({ position: { x: 45, y: 45 } });
-  await page.locator('[data-block=b]').click({ position: { x: 45, y: 45 }, modifiers: ['Shift'] });
-  await page.locator('#group-blocks').click();
-  await expect(page.locator('.canvas-group')).toHaveCount(1);
-  expect((await readGraph()).groups[0].members).toEqual(['a', 'b']);
-  const before = (await readGraph()).nodes.map(node => ({ id: node.id, position: node.position }));
-  const header = await page.locator('.canvas-group > header').boundingBox();
-  await page.mouse.move(header.x + 60, header.y + 15);
-  await page.mouse.down();
-  await page.mouse.move(header.x + 110, header.y + 55, { steps: 5 });
-  await page.mouse.up();
-  await expect.poll(async () => (await readGraph()).nodes.find(node => node.id === 'a').position.x).toBeGreaterThan(before[0].position.x);
-  const moved = (await readGraph()).nodes;
-  expect(moved.find(node => node.id === 'c').position).toEqual(before[2].position);
-  expect(moved[0].position.x - before[0].position.x).toBe(moved[1].position.x - before[1].position.x);
-  await page.keyboard.press('Control+z');
-  await expect.poll(async () => (await readGraph()).nodes[0].position).toEqual(before[0].position);
-  await page.locator('[data-edit-group]').click();
-  await page.locator('#group-form input[name=title]').fill('Research phase');
-  await page.locator('#group-form button[type=submit]').click();
-  await expect(page.locator('.canvas-group strong')).toHaveText('Research phase');
-  await page.locator('#graph-scroll').focus();
-  await page.keyboard.press('Control+c');
-  await page.keyboard.press('Control+v');
-  await expect(page.locator('.canvas-group')).toHaveCount(2);
-  await expect(page.locator('.requirement-block')).toHaveCount(5);
-  const copied = await readGraph();
-  expect(copied.groups[1].members.every(id => !['a', 'b', 'c'].includes(id))).toBe(true);
-  await page.keyboard.press('Control+z');
-  await expect(page.locator('.canvas-group')).toHaveCount(1);
-  await expect(page.locator('.requirement-block')).toHaveCount(3);
-  await page.locator('[data-ungroup]').click();
-  await expect(page.locator('.canvas-group')).toHaveCount(0);
-  await expect(page.locator('.requirement-block')).toHaveCount(3);
-  await page.keyboard.press('Control+z');
-  await expect(page.locator('.canvas-group')).toHaveCount(1);
+test('parallel blocks sketch three agent branches', async ({ page }) => {
+  const { directory, errors } = await create(page);
+  await page.locator('#canvas-node-kind').selectOption('parallel');
+  await page.locator('#add-block').click();
+  await expect(page.locator('#block-kind-help')).toContainText('ctx.parallel');
+  await page.locator('#add-parallel-agents').click();
+  await expect(page.locator('.requirement-block')).toHaveCount(4);
+  await expect(page.locator('.requirement-block[data-kind=agent]')).toHaveCount(3);
+  const graph = JSON.parse(await readFile(join(directory, 'requirements.json'), 'utf8'));
+  const parallel = graph.nodes.find(node => node.kind === 'parallel');
+  const agents = graph.nodes.filter(node => node.kind === 'agent');
+  expect(agents).toHaveLength(3);
+  expect(graph.edges.filter(edge => edge.from === parallel.id && edge.kind === 'branch')).toHaveLength(3);
+  expect(errors).toEqual([]);
+});
+
+test('parallel and merge blocks record flow-control design intent', async ({ page }) => {
+  const { directory, errors } = await create(page);
+  await page.locator('#canvas-node-kind').selectOption('parallel');
+  await page.locator('#add-block').click();
+  await page.locator('#block-form input[name=workers]').fill('8');
+  await page.locator('#block-form input[name=queueCapacity]').fill('32');
+  await page.locator('#block-form button[type=submit]').click();
+  const parallel = page.locator('.requirement-block[data-kind=parallel]');
+  await expect(parallel).toContainText('workers 8');
+  await expect(parallel).toContainText('queue 32');
+
+  await page.locator('#canvas-node-kind').selectOption('merge');
+  await page.locator('#add-block').click();
+  await page.locator('#block-form input[name=batchSize]').fill('5');
+  await page.locator('#block-form input[name=flushAfterMs]').fill('1500');
+  await page.locator('#block-form input[name=workers]').fill('2');
+  await page.locator('#block-form button[type=submit]').click();
+  const merge = page.locator('.requirement-block[data-kind=merge]');
+  await expect(merge).toContainText('batch 5');
+  await expect(merge).toContainText('flush 1500ms');
+  await expect(merge).toContainText('workers 2');
+
   await page.reload();
-  await expect(page.locator('.canvas-group strong')).toHaveText('Research phase');
+  const graph = JSON.parse(await readFile(join(directory, 'requirements.json'), 'utf8'));
+  expect(graph.nodes.find(node => node.kind === 'parallel')).toMatchObject({ workers: 8, queueCapacity: 32 });
+  expect(graph.nodes.find(node => node.kind === 'merge')).toMatchObject({ workers: 2, batchSize: 5, flushAfterMs: 1500 });
+  await expect(page.locator('.requirement-block[data-kind=merge]')).toContainText('batch 5');
+  expect(errors).toEqual([]);
+});
+
+test('legacy phase nodes and groups are removed on load', async ({ page }) => {
+  const { directory, errors } = await create(page);
+  await writeFile(join(directory, 'requirements.json'), JSON.stringify({
+    nodes: [
+      { id: 'legacy-phase', kind: 'phase', title: 'Planning', description: '', position: { x: 120, y: 180 } },
+      { id: 'keep-me', title: 'Keep', description: 'Still a block', position: { x: 20, y: 20 } },
+    ],
+    edges: [],
+    groups: [{ id: 'group-1', title: 'Old phase', members: ['keep-me'] }],
+  }));
+  await page.reload();
+  await expect(page.locator('.requirement-block')).toHaveCount(1);
+  await expect(page.locator('.requirement-block')).toContainText('Keep');
+  await expect(page.locator('.canvas-group')).toHaveCount(0);
+  const graph = JSON.parse(await readFile(join(directory, 'requirements.json'), 'utf8'));
+  expect(graph.nodes.map(node => node.id)).toEqual(['keep-me']);
+  expect(graph.groups).toBeUndefined();
+  await expect(page.locator('#canvas-node-kind option[value=phase]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -1231,6 +1302,38 @@ test('team chat uses Enter to send, Ctrl+Enter for a newline and supports attach
   expect(errors).toEqual([]);
 });
 
+test('team memory reset starts a fresh conversation and preserves the canvas', async ({ page }) => {
+  const { directory, errors } = await create(page);
+  await page.locator('#agent-input').fill('Remember this conversation.');
+  await page.locator('#agent-input').press('Enter');
+  await expect(page.locator('#agent-transcript')).toContainText('Ready as designed.');
+  await page.locator('#agent-reset-team').click();
+  await expect(page.locator('#team-reset-dialog')).toBeVisible();
+  await expect(page.locator('#team-reset-form input[name=role][value=designer]')).toBeChecked();
+  await page.locator('#team-reset-form button[type=submit]').click();
+  await expect(page.locator('#team-reset-dialog')).toBeHidden();
+  await expect(page.locator('#architect-state')).toHaveText('new');
+  await expect(page.locator('#agent-transcript')).toContainText('No conversation yet.');
+  const binding = JSON.parse(await readFile(join(directory, 'binding.json'), 'utf8'));
+  expect(binding.designer).toBeUndefined();
+  expect(binding.mode).toBe('solo');
+  expect(errors).toEqual([]);
+});
+
+test('team chat exposes a persisted sandbox setting', async ({ page }) => {
+  const { errors } = await create(page);
+  await expect(page.locator('#sandbox')).toHaveValue('workspace-write');
+  await page.locator('#sandbox').selectOption('read-only');
+  await expect(page.locator('#notice')).toContainText('Sandbox will apply when this conversation starts.');
+  await page.reload();
+  await expect(page.locator('#sandbox')).toHaveValue('read-only');
+  await page.locator('#agent-input').fill('/status');
+  await page.locator('#agent-input').press('Enter');
+  await expect(page.locator('#command-dialog-body')).toContainText('Sandbox');
+  await expect(page.locator('#command-dialog-body')).toContainText('read-only');
+  expect(errors).toEqual([]);
+});
+
 test('team chat can maximize and restore the conversation panel', async ({ page }) => {
   const { errors } = await create(page);
   await page.locator('#agent-maximize').click();
@@ -1255,6 +1358,7 @@ test('team chat slash commands expose status, help and workspace navigation', as
   await page.locator('#agent-input').press('Enter');
   await expect(page.locator('#command-dialog-title')).toHaveText('Commands');
   await expect(page.locator('#command-dialog-body')).toContainText('/status');
+  await expect(page.locator('#command-dialog-body')).toContainText('/rewind');
   await page.locator('#command-dialog [data-close-dialog]').click();
   await page.locator('#agent-input').fill('/files');
   await page.locator('#agent-input').press('Enter');
@@ -1266,8 +1370,8 @@ test('status shows live and saved conversation token usage', async ({ page }) =>
   const { id, errors } = await create(page);
   await page.locator('#agent-input').fill('/status');
   await page.locator('#agent-input').press('Enter');
-  await expect(page.locator('#status-usage dt')).toHaveText(['Total tokens', 'Input tokens', 'Output tokens', 'Context window', 'Last request tokens']);
-  await expect(page.locator('#status-usage dd')).toHaveText(['Unavailable', 'Unavailable', 'Unavailable', 'Unavailable', 'Unavailable']);
+  await expect(page.locator('#status-usage dt')).toHaveText(['Total tokens (conversation)', 'Input tokens (cumulative)', 'Cached input (cumulative)', 'Output tokens (cumulative)', 'Reasoning output (cumulative)', 'Context used (last request)', 'Context remaining', 'Last request total']);
+  await expect(page.locator('#status-usage dd')).toHaveText(['Unavailable', 'Unavailable', 'Unavailable', 'Unavailable', 'Unavailable', 'Unavailable', 'Unavailable', 'Unavailable']);
   await page.locator('#command-dialog [data-close-dialog]').click();
 
   await page.locator('#agent-input').fill('usage demo');
@@ -1275,16 +1379,17 @@ test('status shows live and saved conversation token usage', async ({ page }) =>
   await expect(page.locator('#agent-transcript')).toContainText('Ready as designed.');
   await page.locator('#agent-input').fill('/status');
   await page.locator('#agent-input').press('Enter');
-  await expect(page.locator('#status-usage dd')).toHaveText(['30 (3% context used)', '20', '10', '1,000', '30']);
-  await post(`/workflows/${id}/message`, { role: 'architect', text: 'another message' });
-  await expect(page.locator('#status-usage dd')).toHaveText(['60 (3% context used)', '40', '20', '1,000', '30']);
+  await expect(page.locator('#status-usage dd')).toHaveText(['30', '20', '5', '10', 'Unavailable', '30 / 1,000 (3%)', '970', '30']);
+  await expect(page.locator('#status-usage progress')).toHaveAttribute('value', '3');
+  await post(`/workflows/${id}/message`, { role: 'designer', text: 'another message' });
+  await expect(page.locator('#status-usage dd')).toHaveText(['60', '40', '10', '20', 'Unavailable', '30 / 1,000 (3%)', '970', '30']);
   await page.locator('#command-dialog [data-close-dialog]').click();
 
   await page.reload();
   await expect(page.locator('#workflow-title')).toHaveText(`Research ${id}`);
   await page.locator('#agent-input').fill('/status');
   await page.locator('#agent-input').press('Enter');
-  await expect(page.locator('#status-usage dd')).toHaveText(['60 (3% context used)', '40', '20', '1,000', '30']);
+  await expect(page.locator('#status-usage dd')).toHaveText(['60', '40', '10', '20', 'Unavailable', '30 / 1,000 (3%)', '970', '30']);
   expect(errors).toEqual([]);
 });
 
@@ -1293,6 +1398,7 @@ test('team chat renders working groups and readable tool output instead of raw J
   await page.locator('#agent-input').fill('inspect workflow');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.locator('.chat-user-text')).not.toContainText('Canvas state');
+  await expect(page.locator('.chat-user-text')).not.toContainText('Workspace inventory');
   await expect(page.locator('.chat-work-label')).toContainText('Worked');
   await page.locator('#agent-expand-work').click();
   await expect(page.locator('.chat-work')).toHaveAttribute('open', '');
@@ -1301,6 +1407,91 @@ test('team chat renders working groups and readable tool output instead of raw J
   await expect(page.locator('.chat-command')).toContainText('inspect workflow');
   await expect(page.locator('.chat-output')).toContainText('Fake backend');
   await expect(page.locator('#load-older-turns')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('team chat queues inserted messages above the composer and moves them into Working', async ({ page }) => {
+  const { errors } = await create(page);
+  const input = page.locator('#agent-input');
+  await input.fill('long-running task');
+  await input.press('Enter');
+  await expect(page.locator('#agent-state-text')).toContainText('Working');
+
+  await input.fill('adjust the active work (slow steer)');
+  await input.press('Enter');
+  await expect(page.locator('#agent-pending-steers')).toBeVisible();
+  await expect(page.locator('#agent-pending-steers')).toContainText('Queued for this turn (1)');
+  await expect(page.locator('#agent-pending-steers')).toContainText('adjust the active work');
+  await expect(input).toHaveValue('');
+
+  await expect(page.locator('#agent-pending-steers')).toBeHidden();
+  const steer = page.locator('.chat-work-items .chat-steer').filter({ hasText: 'adjust the active work' });
+  await expect(steer).toHaveCount(1);
+  await page.locator('.chat-work').last().locator('summary').first().click();
+  await expect(steer).toBeVisible();
+  await expect(steer).toContainText('Added during turn');
+  await expect(page.locator('#agent-state-text')).toHaveText('Ready');
+  expect(errors).toEqual([]);
+});
+
+test('team chat rewinds a completed prompt, restores it and removes later turns', async ({ page }) => {
+  const { errors } = await create(page);
+  const input = page.locator('#agent-input');
+  await input.fill('first prompt');
+  await input.press('Enter');
+  await expect(page.locator('.chat-user-text')).toContainText('first prompt');
+  await expect(page.locator('#agent-state-text')).toHaveText('Ready');
+  await input.fill('second prompt');
+  await input.press('Enter');
+  await expect(page.locator('.chat-user-text').filter({ hasText: 'first prompt' })).toHaveCount(1);
+  await expect(page.locator('.chat-user-text').filter({ hasText: 'second prompt' })).toHaveCount(1);
+  await expect(page.locator('#agent-state-text')).toHaveText('Ready');
+
+  const second = page.locator('.transcript-entry').filter({ hasText: 'second prompt' }).first();
+  await second.hover();
+  await second.getByRole('button', { name: 'Rewind before this turn' }).click();
+  await expect(page.locator('#rewind-dialog')).toBeVisible();
+  await expect(page.locator('#rewind-quote')).toHaveText('second prompt');
+  await expect(page.locator('#rewind-dialog')).toContainText('Workflow files, canvas edits, run records and team state are not reverted.');
+  await page.locator('#rewind-form button[type=submit]').click();
+  await expect(page.locator('#rewind-dialog')).toBeHidden();
+  await expect(input).toHaveValue('second prompt');
+  await expect(page.locator('.chat-user-text').filter({ hasText: 'first prompt' })).toHaveCount(1);
+  await expect(page.locator('.chat-user-text').filter({ hasText: 'second prompt' })).toHaveCount(0);
+
+  await input.fill('');
+  const first = page.locator('.transcript-entry').filter({ hasText: 'first prompt' }).first();
+  await first.hover();
+  await first.getByRole('button', { name: 'Rewind before this turn' }).click();
+  await expect(page.locator('#rewind-quote')).toHaveText('first prompt');
+  await page.locator('#rewind-form button[type=submit]').click();
+  await expect(page.locator('#rewind-dialog')).toBeHidden();
+  await expect(input).toHaveValue('first prompt');
+  await expect(page.locator('#agent-transcript')).toContainText('No conversation yet.');
+  await expect(page.locator('.chat-user-text')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('instances can be selected and deleted in one batch', async ({ page }) => {
+  const { id, errors } = await create(page);
+  await page.goto(`${origin}/apps/${id}`);
+  for (let count = 1; count <= 2; count++) {
+    await page.locator('#app-panels button[type=submit]').click();
+    await confirmRunDirectory(page);
+    await expect(page.locator('#app-run-list .app-run-row')).toHaveCount(count);
+    await expect(page.locator('#app-run-status')).toHaveText('completed');
+  }
+  await page.locator('#app-run-select-toggle').click();
+  await expect(page.locator('#app-run-list [data-select-run]')).toHaveCount(2);
+  await page.locator('#app-run-list [data-select-run]').nth(0).check();
+  await page.locator('#app-run-list [data-select-run]').nth(1).check();
+  await expect(page.locator('#app-run-selection-count')).toHaveText('2');
+  page.once('dialog', dialog => dialog.accept());
+  const deletion = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/runs/delete');
+  await page.locator('#app-run-bulk-delete').click();
+  expect((await deletion).status()).toBe(200);
+  await expect(page.locator('#app-run-list .app-run-row')).toHaveCount(0);
+  await expect(page.locator('#app-run-list')).toContainText('No instances yet');
   expect(errors).toEqual([]);
 });
 
@@ -1361,6 +1552,9 @@ async function get(path) {
 
 test('design team builds, runs, supervises and exposes a debuggable workflow end to end', async ({ page }) => {
   const { id, errors } = await create(page);
+  await page.locator('#agent-mode').click();
+  await expect(page.locator('#agent-mode')).toHaveText('Team');
+  await expect(page.locator('#team-strip')).toBeVisible();
   await expect(page.locator('#architect-state')).toHaveText('new');
   await expect(page.locator('#benchmark-state')).toHaveText('not started');
   await expect(page.locator('#regression-state')).toHaveText('not started');
@@ -1480,7 +1674,8 @@ test('templates can be deleted individually and in bulk from the library', async
   const first = await create(page);
   const second = await create(page);
   await page.goto(origin);
-  await expect(page.locator('[data-workflow-row]')).toHaveCount(2);
+  const createdRows = page.locator(`[data-workflow-row="${first.id}"], [data-workflow-row="${second.id}"]`);
+  await expect(createdRows).toHaveCount(2);
   page.on('dialog', dialog => dialog.accept());
   await page.locator(`[data-delete-workflow="${first.id}"]`).click();
   await expect(page.locator(`[data-workflow-row="${first.id}"]`)).toHaveCount(0);
@@ -1488,7 +1683,130 @@ test('templates can be deleted individually and in bulk from the library', async
   await page.locator(`[data-workflow-row="${second.id}"]`).click();
   await expect(page.locator('#template-selection-count')).toHaveText('1');
   await page.locator('#template-bulk-delete').click();
-  await expect(page.locator('[data-workflow-row]')).toHaveCount(0);
+  await expect(page.locator(`[data-workflow-row="${second.id}"]`)).toHaveCount(0);
+});
+
+test('templates can be renamed from the header and persist after reload', async ({ page }) => {
+  const { id } = await create(page);
+  await page.locator('#rename-workflow').click();
+  await page.locator('#rename-form input[name=name]').fill('Renamed research');
+  await page.locator('#rename-form button[type=submit]').click();
+  await expect(page.locator('#workflow-title')).toHaveText('Renamed research');
+  await expect(page.locator(`[data-workflow-row="${id}"] strong`)).toHaveText('Renamed research');
+  await page.reload();
+  await expect(page.locator('#workflow-title')).toHaveText('Renamed research');
+  await expect(page.locator(`[data-workflow-row="${id}"] strong`)).toHaveText('Renamed research');
+});
+
+test('persistent app event forms deliver typed input to the active instance', async ({ page }) => {
+  const bootstrap = await (await fetch(`${origin}/api/bootstrap`)).json();
+  const headers = { origin, 'x-design-token': bootstrap.token, 'content-type': 'application/json' };
+  const id = `persistent-${++sequence}`;
+  const created = await fetch(`${origin}/api/workflows`, { method: 'POST', headers, body: JSON.stringify({ id, name: 'Persistent input demo' }) });
+  expect(created.status).toBe(201);
+  let definition = await created.json();
+  const write = async (name, content) => {
+    const response = await fetch(`${origin}/api/workflows/${id}/file`, { method: 'PUT', headers, body: JSON.stringify({ name, content, revision: definition.revision }) });
+    expect(response.status).toBe(200);
+    definition = await response.json();
+  };
+  await write('workflow.ts', `import { defineWorkflow } from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) { await ctx.publish("ready", { active: true }); },
+  async handle(ctx, event) { await ctx.publish("latest", { event: event.name, node: event.node, headline: event.data.headline, parallelism: ctx.control("parallelism", 0) }); },
+});`);
+  await write('ui.json', JSON.stringify({
+    panels: [
+      { id: 'start', type: 'form', title: 'Start instance', fields: [{ name: 'seed', type: 'text', label: 'Seed' }] },
+      { id: 'news-intake', type: 'form', title: 'News input', mode: 'event', event: 'news', node: 'input/news', fields: [{ name: 'headline', type: 'text', label: 'Headline' }] },
+      { id: 'controls', type: 'form', title: 'Runtime controls', mode: 'control', fields: [{ name: 'parallelism', type: 'number', label: 'Parallelism' }] },
+      { id: 'latest', type: 'document', title: 'Latest input', source: 'latest' },
+    ],
+  }));
+  const started = await fetch(`${origin}/api/workflows/${id}/runs`, { method: 'POST', headers, body: JSON.stringify({ project: root, input: {} }) });
+  expect(started.status).toBe(201);
+  const run = await started.json();
+  await page.goto(`${origin}/apps/${id}?run=${run.id}`);
+  await expect(page.locator('#app-run-status')).toHaveText('Waiting for event');
+  await page.locator('#app-panels [data-panel="controls"] input[name=parallelism]').fill('7');
+  const controlsSaved = page.waitForResponse(response => response.request().method() === 'POST' && /\/runs\/[^/]+\/controls$/.test(new URL(response.url()).pathname));
+  await page.locator('#app-panels [data-panel="controls"] button[type=submit]').click();
+  expect((await controlsSaved).status()).toBe(200);
+  await page.locator('#app-panels [data-panel="news-intake"] input[name=headline]').fill('Headline A');
+  await page.locator('#app-panels [data-panel="news-intake"] button[type=submit]').click();
+  await expect(page.locator('#app-panels [data-panel="latest"]')).toContainText('Headline A');
+  await expect(page.locator('#app-panels [data-panel="latest"]')).toContainText('"parallelism": 7');
+});
+
+test('custom workflow UI runs in a sandboxed frame and can send events through the bridge', async ({ page }) => {
+  const bootstrap = await (await fetch(`${origin}/api/bootstrap`)).json();
+  const headers = { origin, 'x-design-token': bootstrap.token, 'content-type': 'application/json' };
+  const id = `custom-ui-${++sequence}`;
+  const created = await fetch(`${origin}/api/workflows`, { method: 'POST', headers, body: JSON.stringify({ id, name: 'Custom UI demo' }) });
+  expect(created.status).toBe(201);
+  let definition = await created.json();
+  const write = async (name, content) => {
+    const response = await fetch(`${origin}/api/workflows/${id}/file`, { method: 'PUT', headers, body: JSON.stringify({ name, content, revision: definition.revision }) });
+    expect(response.status).toBe(200);
+    definition = await response.json();
+  };
+  await write('workflow.ts', `import { defineWorkflow } from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) { await ctx.publish("latest", { headline: "waiting" }); },
+  async handle(ctx, event) { await ctx.publish("latest", { headline: event.data.headline }); },
+});`);
+  await write('ui/index.html', `<!doctype html>
+<html><head><style>body { font: 16px sans-serif; padding: 24px; }</style></head>
+<body><h1>Custom workflow UI</h1><p id="section"></p><p id="fullscreen"></p><p id="status"></p><p id="controls"></p><p id="storage"></p><button id="send">Send news</button><button id="parallel">Set parallelism</button>
+<script>
+try { localStorage.setItem('custom-ui-probe', 'available'); document.querySelector('#storage').textContent = localStorage.getItem('custom-ui-probe'); } catch (error) { document.querySelector('#storage').textContent = error.name; }
+addEventListener('message', event => {
+  if (event.data?.type !== 'codex-design:state') return;
+  document.querySelector('#section').textContent = event.data.section || '';
+  document.querySelector('#fullscreen').textContent = String(Boolean(event.data.fullscreen));
+  document.querySelector('#status').textContent = JSON.stringify(event.data.outputs.latest || {});
+  document.querySelector('#controls').textContent = JSON.stringify(event.data.controls || {});
+});
+document.querySelector('#send').onclick = () => parent.postMessage({ type: 'codex-design:event', event: 'news', node: 'input/news', data: { headline: 'Bridge A' } }, '*');
+document.querySelector('#parallel').onclick = () => parent.postMessage({ type: 'codex-design:control', values: { parallelism: 5 } }, '*');
+parent.postMessage({ type: 'codex-design:ready' }, '*');
+</script></body></html>`);
+  await write('ui.json', JSON.stringify({ mode: 'custom', custom: { entry: 'ui/index.html' }, panels: [] }));
+  const started = await fetch(`${origin}/api/workflows/${id}/runs`, { method: 'POST', headers, body: JSON.stringify({ project: root, input: {} }) });
+  expect(started.status).toBe(201);
+  const run = await started.json();
+  await page.goto(`${origin}/apps/${id}?run=${run.id}`);
+  const frame = page.frameLocator('#app-custom iframe');
+  await expect(page.locator('#app-custom iframe')).toHaveAttribute('sandbox', /allow-same-origin/);
+  await expect(page.locator('#app-custom iframe')).toHaveAttribute('sandbox', /allow-forms/);
+  await expect(page.locator('#app-custom iframe')).not.toHaveAttribute('sandbox', /allow-top-navigation/);
+  await expect(frame.locator('h1')).toHaveText('Custom workflow UI');
+  await expect(frame.locator('#storage')).toHaveText('available');
+  await expect(frame.locator('#section')).toHaveText('overview');
+  await expect(frame.locator('#fullscreen')).toHaveText('false');
+  await expect(page.locator('#app-fullscreen')).toHaveAttribute('href', `/apps/${id}/full?run=${run.id}`);
+  await expect(page.locator('#app-view [data-app-section=results]')).toBeHidden();
+  await expect(page.locator('#app-view [data-app-section=overview]')).toHaveText('App');
+  await expect(frame.locator('#status')).toContainText('waiting');
+  await frame.locator('#send').click();
+  await expect(frame.locator('#status')).toContainText('Bridge A');
+  await frame.locator('#parallel').click();
+  await expect(frame.locator('#controls')).toContainText('"parallelism":5');
+
+  await page.goto(`${origin}/apps/${id}/full?run=${run.id}`);
+  const fullFrame = page.frameLocator('#app-custom iframe');
+  await expect(page.locator('body')).toHaveClass(/app-fullscreen/);
+  await expect(page.locator('.workspace-header')).toBeHidden();
+  await expect(page.locator('.app-instance-rail')).toBeHidden();
+  await expect(page.locator('#app-view .application-tabs')).toBeHidden();
+  expect(await page.locator('#app-custom iframe').getAttribute('sandbox')).toBeNull();
+  await expect(fullFrame.locator('h1')).toHaveText('Custom workflow UI');
+  await expect(fullFrame.locator('#section')).toHaveText('overview');
+  await expect(fullFrame.locator('#fullscreen')).toHaveText('true');
+  const bounds = await page.locator('#app-custom').boundingBox();
+  expect(bounds.height).toBeGreaterThan(page.viewportSize().height * 0.8);
 });
 
 test('optional event supervision appears in the independent app and remains separate from human decisions', async ({ page }) => {

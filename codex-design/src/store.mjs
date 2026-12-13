@@ -44,7 +44,7 @@ export function validate(manifest, requirements, ui, flow = { nodes: [], edges: 
   validateFlow(flow);
   if (manifest?.format !== "codex-design" || manifest.version !== 1) throw new Error("Unsupported design format/version");
   identifier(manifest.id);
-  if (typeof manifest.name !== "string" || !manifest.name.trim()) throw new Error("A design needs a name");
+  if (typeof manifest.name !== "string" || !manifest.name.trim() || manifest.name.trim().length > 120) throw new Error("A design needs a name of 1–120 characters");
   if (!["workflow.ts", "workflow.mjs"].includes(manifest.entry)) throw new Error("entry must be workflow.ts or workflow.mjs");
   if (!Array.isArray(requirements?.nodes) || !Array.isArray(requirements.edges) || requirements.nodes.length > 1000 || requirements.edges.length > 4000) throw new Error("Invalid requirement graph (maximum 1000 blocks / 4000 links)");
   const nodes = new Set();
@@ -56,6 +56,9 @@ export function validate(manifest, requirements, ui, flow = { nodes: [], edges: 
     if (node.position && ![node.position.x, node.position.y].every(Number.isFinite)) throw new Error("Invalid block position");
     if (node.implementation && (!Array.isArray(node.implementation) || !node.implementation.every(key => typeof key === "string"))) throw new Error("implementation must contain code/step references");
     for (const field of ["inputs", "outputs", "constraints"]) if (node[field] !== undefined && (typeof node[field] !== "string" || node[field].length > 4000)) throw new Error(`Block ${node.id} ${field} must be text of at most 4000 characters`);
+    for (const [field, max] of [["workers", 32], ["queueCapacity", 10000], ["batchSize", 10000], ["flushAfterMs", 86400000]]) {
+      if (node[field] !== undefined && (!Number.isInteger(node[field]) || node[field] < (field === "flushAfterMs" ? 0 : 1) || node[field] > max)) throw new Error(`Block ${node.id} ${field} must be an integer within range`);
+    }
   }
   if (requirements.groups !== undefined && (!Array.isArray(requirements.groups) || requirements.groups.length > 200)) throw new Error("A blueprint supports at most 200 phases");
   const groups = new Set();
@@ -65,7 +68,10 @@ export function validate(manifest, requirements, ui, flow = { nodes: [], edges: 
     if (groups.has(group.id)) throw new Error(`Duplicate phase: ${group.id}`);
     groups.add(group.id);
     if (typeof group.title !== "string" || !group.title.trim() || group.title.length > 120) throw new Error("Phases need a title of 1–120 characters");
-    if (!Array.isArray(group.members) || !group.members.length || new Set(group.members).size !== group.members.length || group.members.some(id => !nodes.has(id) || grouped.has(id))) throw new Error("Each phase member must exist and belong to only one phase");
+    if (!Array.isArray(group.members) || new Set(group.members).size !== group.members.length || group.members.some(id => !nodes.has(id) || grouped.has(id))) throw new Error("Each phase member must exist and belong to only one phase");
+    if (group.position !== undefined && (!group.position || ![group.position.x, group.position.y].every(Number.isFinite))) throw new Error("Invalid phase position");
+    if (group.size !== undefined && (!group.size || !Number.isFinite(group.size.width) || !Number.isFinite(group.size.height) || group.size.width < 1 || group.size.height < 1)) throw new Error("Invalid phase size");
+    if (!group.members.length && !(group.position && group.size)) throw new Error("Empty phases need a fixed position and size");
     for (const id of group.members) grouped.add(id);
   }
   for (const edge of requirements.edges) {
@@ -73,9 +79,14 @@ export function validate(manifest, requirements, ui, flow = { nodes: [], edges: 
     if (edge.kind !== undefined && !["sequence", "data", "dependency", "branch", "feedback"].includes(edge.kind)) throw new Error("Unknown blueprint relationship type");
     if (edge.label !== undefined && (typeof edge.label !== "string" || edge.label.length > 500)) throw new Error("Relationship labels are limited to 500 characters");
   }
-  if (!Array.isArray(ui?.panels) || ui.panels.length > 40) throw new Error("UI needs panels (maximum 40)");
+  if (ui?.mode !== undefined && !["components", "custom"].includes(ui.mode)) throw new Error("UI mode must be components or custom");
+  if (ui?.mode === "custom") {
+    const entry = ui.custom?.entry;
+    if (typeof entry !== "string" || !entry.endsWith(".html") || !portablePath(entry)) throw new Error("Custom UI needs ui.custom.entry pointing to a portable HTML file");
+  } else if (!Array.isArray(ui?.panels) || ui.panels.length > 40) throw new Error("UI needs panels (maximum 40)");
+  if (ui?.panels !== undefined && (!Array.isArray(ui.panels) || ui.panels.length > 40)) throw new Error("UI panels must be an array (maximum 40)");
   const panels = new Set();
-  for (const panel of ui.panels) {
+  for (const panel of ui.panels || []) {
     contentKey(panel.id, `Panel ID (${panel.title || "untitled"})`);
     if (panels.has(panel.id)) throw new Error(`Duplicate panel: ${panel.id}`);
     panels.add(panel.id);
@@ -83,6 +94,10 @@ export function validate(manifest, requirements, ui, flow = { nodes: [], edges: 
     if (typeof panel.title !== "string") throw new Error("Panels need a title");
     if (panel.source !== undefined) contentKey(panel.source, `Source key for panel ${panel.id}`);
     if (panel.action !== undefined && panel.action !== null) contentKey(panel.action, `Action for panel ${panel.id}`);
+    if (panel.mode !== undefined && !["run", "event", "control"].includes(panel.mode)) throw new Error(`Panel ${panel.id} mode must be run, event or control`);
+    if (panel.mode !== undefined && panel.type !== "form") throw new Error(`Panel ${panel.id} can only use event mode on a form`);
+    if (panel.event !== undefined) contentKey(panel.event, `Event name for panel ${panel.id}`);
+    if (panel.node !== undefined) contentKey(panel.node, `Input node for panel ${panel.id}`);
     if (panel.type === "form" && (!Array.isArray(panel.fields) || panel.fields.some(field => typeof field.name !== "string" || !["text", "textarea", "number", "checkbox"].includes(field.type)))) throw new Error("Invalid form fields");
     if (panel.type === "cards") {
       for (const field of ["titleKey", "statusKey", "detailKey"]) if (panel[field] !== undefined && (typeof panel[field] !== "string" || !panel[field].trim() || panel[field].length > 80)) throw new Error(`cards.${field} must be a short field name`);
@@ -154,6 +169,7 @@ export class Store {
     const ui = JSON.parse(files["ui.json"]);
     const flow = files["flow.json"] ? JSON.parse(files["flow.json"]) : { nodes: [], edges: [] };
     validate(manifest, requirements, ui, flow);
+    if (ui.mode === "custom" && typeof files[ui.custom.entry] !== "string") throw new Error(`Custom UI entry is missing: ${ui.custom.entry}`);
     if (manifest.id !== id) throw new Error("design.json ID must match its workflow directory");
     if (typeof files[manifest.entry] !== "string") throw new Error("Workflow entry is missing");
     return { manifest, requirements, flow, ui, files, binding: readJson(join(this.directory(id), "binding.json")), revision: digest(files) };
@@ -191,7 +207,7 @@ export class Store {
       atomicJson(join(directory, "flow.json"), { nodes: [{ id: "welcome", kind: "task", title: "Build response" }, { id: "output/result", kind: "artifact", title: "Result" }], edges: [{ from: "welcome", to: "output/result", kind: "data" }] });
       atomicJson(join(directory, "ui.json"), { panels: [{ id: "input", type: "form", title: "Run workflow", fields: [{ name: "message", type: "textarea", label: "Input" }] }, { id: "result", type: "document", title: "Result", source: "result" }, { id: "events", type: "logs", title: "Activity" }], preview: { result: "Your workflow output appears here. Edit ui.json to compose the application using built-in components." } });
       writeFileSync(join(directory, "workflow.ts"), 'import { defineWorkflow } from "./sdk.mjs";\n\nexport default defineWorkflow({\n  async run(ctx, input) {\n    const result = await ctx.step("welcome", async () => ({ message: input.message || "Hello from Codex Design" }), { input });\n    await ctx.publish("result", result);\n    return result;\n  },\n});\n', { mode: 0o600 });
-      atomicJson(join(directory, "binding.json"), { project });
+      atomicJson(join(directory, "binding.json"), { project, mode: "solo" });
       this.installInterfaces(directory);
       return this.read(id);
     } catch (error) {
@@ -204,7 +220,7 @@ export class Store {
     this.syncInterfaces(directory);
     writeFileSync(join(directory, "sdk.mjs"), readFileSync(join(packageRoot, "sdk.mjs")));
     atomicJson(join(directory, "package.json"), { private: true, type: "module" });
-    writeFileSync(join(directory, "AGENTS.md"), "This is a Codex Design workflow project. Read interfaces/index.md first, then only the topic needed. The user talks to the Lead/Architect; the Lead shares requirements.json through canvas tools, the builder implements workflow.ts, flow.json and ui.json, the benchmark agent owns benchmarks/, and the regression agent owns benchmarks/results/ and tuning/. Use design_team_state for the shared task board. Never edit requirements.json directly from a specialist, and never edit design.json, binding.json, team-state.json, sdk.mjs, sdk.d.ts, interfaces/ or the workbench. Use stable keys and meaningful dynamic task/result nodes. Preserve user requirements unless asked to change them; never mark a requirement verified without evidence. Preview does not execute code. Do not start model requests, commands or the workflow just to preview it. Publish valid files atomically. See interfaces/team.md and interfaces/instances.md.\n");
+    writeFileSync(join(directory, "AGENTS.md"), "This is a Codex Design workflow project. Read interfaces/index.md first, then only the topic needed. The default mode is one designer who owns the whole loop: align requirements.json through canvas tools, implement workflow.ts/flow.json/ui.json, check syntax, then run the smallest useful test. Team mode is optional for large designs. Never edit requirements.json directly with a file tool, and never edit design.json, binding.json, team-state.json, sdk.mjs, sdk.d.ts, interfaces/ or the workbench. Use stable keys and meaningful dynamic task/result nodes. Graph nodes may declare fields.controls for live parameters read with ctx.control(); only add controls the workflow actually consumes. Persistent workflows use persistent: true with handle(ctx, event), durable ctx.state and mode: event UI forms; unique event checkpoints use the event id. Register durable timers with ctx.schedule.upsert({id,every,event,node,data}); each firing is an event handled by handle(), and ctx.schedule.list/remove manage tasks. A scheduled node is visible in flow.json and pulses while its event is handled. Pending events are durable, spill to disk after 1000, and survive pause/stop/resume; ctx.queue exposes them. Preserve user requirements unless asked to change them; never mark a requirement verified without evidence. Preview does not execute code. Do not start model requests, commands or the workflow just to preview it. Publish valid files atomically. See interfaces/workflow.md, interfaces/team.md and interfaces/instances.md.\n");
   }
 
   syncInterfaces(directory) {
@@ -222,7 +238,9 @@ export class Store {
     if (typeof content !== "string" || Buffer.byteLength(content) > maxBytes) throw new Error("Invalid file content");
     const path = this.file(id, name);
     const next = { ...current.files, [name]: content };
-    validate(JSON.parse(next["design.json"]), JSON.parse(next["requirements.json"]), JSON.parse(next["ui.json"]), next["flow.json"] ? JSON.parse(next["flow.json"]) : undefined);
+    const nextUi = JSON.parse(next["ui.json"]);
+    validate(JSON.parse(next["design.json"]), JSON.parse(next["requirements.json"]), nextUi, next["flow.json"] ? JSON.parse(next["flow.json"]) : undefined);
+    if (nextUi.mode === "custom" && typeof next[nextUi.custom.entry] !== "string") throw new Error(`Custom UI entry is missing: ${nextUi.custom.entry}`);
     if (JSON.parse(next["design.json"]).id !== id) throw new Error("Workflow ID cannot be edited");
     if (reservedFiles.has(name) && name.endsWith(".json")) JSON.parse(content);
     mkdirSync(dirname(path), { recursive: true });
@@ -230,6 +248,12 @@ export class Store {
     writeFileSync(temporary, content, { mode: 0o600 });
     renameSync(temporary, path);
     return this.read(id);
+  }
+
+  rename(id, name) {
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 120) throw new Error("Template names need 1–120 characters");
+    const current = this.read(id);
+    return this.updateFile(id, "design.json", `${JSON.stringify({ ...current.manifest, name: name.trim() }, null, 2)}\n`, current.revision);
   }
 
   export(id) {
@@ -255,7 +279,7 @@ export class Store {
         writeFileSync(path, content, { mode: 0o600 });
       }
       atomicJson(join(directory, "design.json"), manifest);
-      atomicJson(join(directory, "binding.json"), { project });
+      atomicJson(join(directory, "binding.json"), { project, mode: "solo" });
       this.installInterfaces(directory);
       return this.read(manifest.id);
     } catch (error) {

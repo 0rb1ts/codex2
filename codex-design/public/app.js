@@ -12,18 +12,87 @@ import { View as TeamTranscriptView } from "./team-transcript.js";
 const $ = selector => document.querySelector(selector);
 const edgeRouter = new EdgeRouter();
 let edgeFrame = 0;
-const appId = location.pathname.match(/^\/apps\/([a-z][a-z0-9_-]{0,63})$/)?.[1];
-const state = { token: "", workflows: [], instances: [], librarySelecting: false, librarySelection: new Set(), workflowId: appId || new URL(location.href).searchParams.get("workflow"), definition: null, tab: "requirements", selectedBlock: null, zoom: 1, file: "workflow.ts", openFiles: new Set(["workflow.ts"]), collapsedFolders: new Set(), drafts: new Map(), run: null, runs: [], runEvents: [], runCursor: 0, agentRole: "architect", teamRole: "architect", agentTicket: 0, supervisorRun: null, messageDrafts: new Map(), agentThread: null, worker: null, agentCursor: 0, agentActive: false, agentItems: new Map(), agentTurns: new Map(), agentTurnsCursor: null, loadingEarlier: false, expandWork: false, selectedVersion: 0, updating: false, pending: new Set(), timers: new Map(), dirtyBlock: false, source: null, team: null, instanceFile: null, instanceFileRoot: "project", instanceFileRevision: null, instanceFileDirty: false, instanceEntries: [], instanceDirectory: "", instanceFilesRun: null, agentAttachments: [] };
+const embeddedCustomSandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation";
+const appRoute = location.pathname.match(/^\/apps\/([a-z][a-z0-9_-]{0,63})(\/full)?\/?$/);
+const appId = appRoute?.[1];
+const appFullscreen = Boolean(appRoute?.[2]);
+function applicationPath(id = state.workflowId, { full = appFullscreen, run = null, view = null } = {}) {
+  const path = `/apps/${encodeURIComponent(id)}${full ? "/full" : ""}`;
+  const params = new URLSearchParams();
+  if (run) params.set("run", run);
+  if (view) params.set("view", view);
+  return params.toString() ? `${path}?${params}` : path;
+}
+const state = { token: "", workflows: [], instances: [], librarySelecting: false, librarySelection: new Set(), runSelecting: false, runSelection: new Set(), workflowId: appId || new URL(location.href).searchParams.get("workflow"), definition: null, tab: "requirements", selectedBlock: null, zoom: 1, file: "workflow.ts", openFiles: new Set(["workflow.ts"]), collapsedFolders: new Set(), drafts: new Map(), run: null, runs: [], runEvents: [], runCursor: 0, agentRole: "architect", teamRole: "architect", agentTicket: 0, supervisorRun: null, messageDrafts: new Map(), pendingSteers: new Map(), agentThread: null, worker: null, agentCursor: 0, agentActive: false, agentItems: new Map(), agentTurns: new Map(), agentTurnsCursor: null, loadingEarlier: false, expandWork: false, selectedVersion: 0, updating: false, pending: new Set(), timers: new Map(), dirtyBlock: false, source: null, team: null, instanceFile: null, instanceFileRoot: "project", instanceFileRevision: null, instanceFileDirty: false, instanceEntries: [], instanceDirectory: "", instanceFilesRun: null, agentAttachments: [], lastArrange: null };
+const deletableRunStatuses = new Set(["completed", "failed", "cancelled", "interrupted"]);
 
 try { document.documentElement.dataset.theme = localStorage.getItem("codex.design.theme") || "light"; } catch {}
 try { state.expandWork = localStorage.getItem("codex.design.expandWork") === "true"; } catch {}
 hydrateIcons();
 $("#theme-toggle").innerHTML = icon(document.documentElement.dataset.theme === "dark" ? "sun" : "moon");
 document.body.classList.toggle("app-only", Boolean(appId));
+document.body.classList.toggle("app-fullscreen", appFullscreen);
 if (appId) { $("#mode-label").textContent = "WORKFLOW APPLICATION"; $("#agent-toggle").innerHTML = `${icon("chat")}<span>Agents</span>`; document.querySelector(".workspace").classList.add("agent-hidden"); }
 const sourceEditor = new CodeEditor({ textarea: $("#source-editor"), highlight: $("#source-highlight"), status: $("#source-language") });
 const instanceEditor = new CodeEditor({ textarea: $("#instance-file-editor"), highlight: $("#instance-file-highlight"), status: $("#instance-file-status") });
 const agentTranscript = new TeamTranscriptView($("#agent-transcript"), $("#agent-follow"));
+
+function instanceStatus(run) {
+  if (!run) return "Template";
+  if (run.persistent && run.status === "running") return run.phase === "waiting" ? "Waiting for event" : run.phase === "processing" ? "Processing event" : "Active";
+  return statusLabel(run.status);
+}
+
+function postCustomState(frame) {
+  if (!frame?.contentWindow || !frame._customContext) return;
+  frame.contentWindow.postMessage({ type: "codex-design:state", ...frame._customContext }, "*");
+}
+
+function renderCustom(root, url, context) {
+  if (!root) return;
+  if (!url) {
+    root.innerHTML = '<p class="empty">The custom application entry has not loaded.</p>';
+    return;
+  }
+  let frame = root.querySelector("iframe");
+  if (!frame || root.dataset.customKey !== context.key || root.dataset.customUrl !== url) {
+    root.innerHTML = '<iframe title="Custom workflow application"></iframe>';
+    frame = root.querySelector("iframe");
+    root.dataset.customKey = context.key;
+    root.dataset.customUrl = url;
+    frame.addEventListener("load", () => postCustomState(frame));
+    frame.src = url;
+  }
+  if (context.fullscreen) frame.removeAttribute("sandbox");
+  else frame.setAttribute("sandbox", embeddedCustomSandbox);
+  frame._customContext = context;
+  postCustomState(frame);
+}
+
+function customContext({ run, outputs, preview, section = "overview" }) {
+  const definition = state.definition;
+  return {
+    key: run ? `run:${run.id}:${run.revision}` : `design:${state.workflowId}:${definition?.revision || ""}`,
+    workflowId: state.workflowId,
+    runId: run?.id || null,
+    section,
+    project: run?.project || null,
+    preview: Boolean(preview),
+    fullscreen: appFullscreen,
+    outputs: outputs || {},
+    controls: run?.controls || {},
+    run: run ? {
+      id: run.id,
+      status: run.status,
+      phase: run.phase,
+      persistent: Boolean(run.persistent),
+      pendingEvents: run.pendingEvents || 0,
+      controls: run.controls || {},
+      error: run.error || null,
+      lastEvent: run.lastEvent || null,
+    } : null,
+  };
+}
 
 function syncAgentWorkToggle() {
   const button = $("#agent-expand-work");
@@ -80,48 +149,15 @@ const canvas = new CanvasEditor({
   fit: () => $("#fit-graph").click(),
   arrange: () => $("#arrange-graph").click(),
   editEdge: index => openConnectionDialog(index),
-  editGroup: id => openGroupDialog(id),
   addNext: id => addRelatedBlocks(id, false),
   addBranches: id => addRelatedBlocks(id, true),
 });
-const presetKinds = ["task", "agent", "decision", "parallel", "loop", "review", "input", "output", "artifact", "note"];
+const presetKinds = ["task", "agent", "decision", "parallel", "merge", "loop", "review", "schedule", "input", "output", "artifact", "note"];
 $("#requirements-view .view-toolbar strong").textContent = "Blueprint canvas";
-$("#requirements-view .view-toolbar>div:first-child>span").textContent = "Sketch ideas, decisions and phases. Shape the implementation with your design team.";
-$("#canvas-shortcuts-dialog .canvas-shortcut-list").insertAdjacentHTML("beforeend", "<dt>New block at the pointer</dt><dd>Double-click empty canvas</dd><dt>New block of the chosen type</dt><dd>N</dd><dt>Group selected blocks into a phase</dt><dd>Ctrl+G</dd>");
-$("#graph-empty p").textContent = "Choose a block type, then double-click to place it. Add notes, branch your ideas and group related blocks into phases.";
+$("#requirements-view .view-toolbar>div:first-child>span").textContent = "Sketch ideas and decisions. Shape the implementation with your design team.";
+$("#canvas-shortcuts-dialog .canvas-shortcut-list").insertAdjacentHTML("beforeend", "<dt>New block at the pointer</dt><dd>Double-click empty canvas</dd><dt>New block of the chosen type</dt><dd>N</dd>");
+$("#graph-empty p").textContent = "Choose a block type, then double-click to place it. Add notes, branch your ideas, and connect the pieces.";
 $("#canvas-node-kind").innerHTML = presetKinds.map(kind => `<option value="${kind}">${kind === "task" ? "Task / idea" : kind[0].toUpperCase() + kind.slice(1)}</option>`).join("");
-const groupLayer = document.createElement("div");
-groupLayer.id = "graph-groups";
-$("#graph-world").prepend(groupLayer);
-document.body.insertAdjacentHTML("beforeend", '<dialog id="group-dialog"><form id="group-form"><header><h2>Rename phase</h2><button type="button" data-close-dialog aria-label="Close">×</button></header><label>Phase name<input name="title" required maxlength="120"></label><p class="muted">Phases organize your ideas. They do not schedule or execute work.</p><footer><button type="submit" class="primary">Save phase</button></footer></form></dialog>');
-$("#group-blocks").onclick = () => canvas.run(() => canvas.groupSelection());
-groupLayer.addEventListener("pointerdown", event => {
-  if (event.button !== 0) return;
-  event.stopPropagation();
-  if (event.target.closest("button")) return;
-  const frame = event.target.closest("[data-group]");
-  const group = state.definition?.requirements.groups?.find(group => group.id === frame?.dataset.group);
-  if (!group) return;
-  try { canvas.ensureEditable(); canvas.root.focus({ preventScroll: true }); canvas.select(group.members); startDrag(event, group.members[0], true); } catch (error) { errorNotice(error); }
-});
-groupLayer.onclick = handle(event => {
-  const button = event.target.closest("[data-edit-group], [data-ungroup]");
-  if (!button) return;
-  event.stopPropagation();
-  if (button.dataset.editGroup) openGroupDialog(button.dataset.editGroup);
-  else return canvas.ungroup(button.dataset.ungroup);
-});
-$("#group-form").onsubmit = handle(async event => {
-  event.preventDefault();
-  canvas.ensureEditable();
-  const graph = structuredClone(state.definition.requirements);
-  const group = graph.groups?.find(group => group.id === state.editingGroup);
-  if (!group) throw new Error("This phase no longer exists.");
-  group.title = new FormData(event.target).get("title").trim();
-  await saveGraph(graph, state.groupRevision);
-  $("#group-dialog").close();
-  renderGraph();
-});
 const previewFlow = new FlowView($("#preview-flow"), errorNotice);
 const appFlow = new FlowView($("#app-flow"), errorNotice);
 const modelPicker = new ModelPicker($(".agent-settings"), {
@@ -136,6 +172,21 @@ function schedule(key, work, delay = 160) {
 
 function currentFileKey() { return `${state.workflowId}:${state.file}`; }
 function showDialog(id) { $(id).showModal(); }
+
+let renameTarget = null;
+
+function openRenameDialog(id = state.workflowId) {
+  const workflow = id === state.workflowId && state.definition ? state.definition.manifest : state.workflows.find(item => item.id === id);
+  if (!workflow) throw new Error("Select a template to rename.");
+  renameTarget = { id, name: workflow.name };
+  $("#rename-form input[name=name]").value = workflow.name;
+  showDialog("#rename-dialog");
+  requestAnimationFrame(() => {
+    const input = $("#rename-form input[name=name]");
+    input.focus();
+    input.select();
+  });
+}
 
 function draftKey() {
   return `${state.workflowId}:${state.agentRole}:${state.agentRole === "supervisor" ? state.supervisorRun : state.worker ? state.agentThread : state.agentRole}`;
@@ -155,6 +206,7 @@ function restoreAgentDraft() {
 }
 
 function syncRoleControls() {
+  $("#role-designer").setAttribute("aria-pressed", String(state.agentRole === "designer"));
   $("#role-architect").setAttribute("aria-pressed", String(state.agentRole === "architect"));
   $("#role-builder").setAttribute("aria-pressed", String(state.agentRole === "builder"));
   $("#role-supervisor").setAttribute("aria-pressed", String(state.agentRole === "supervisor"));
@@ -182,6 +234,18 @@ function setAgentState(text, running = false) {
   if (spinner) spinner.hidden = !running;
   const stateNode = $("#agent-state");
   if (stateNode) stateNode.dataset.running = String(running);
+}
+
+function renderAgentPendingSteers() {
+  const root = $("#agent-pending-steers");
+  if (!root) return;
+  const pending = [...state.pendingSteers.values()];
+  root.hidden = pending.length === 0;
+  if (!pending.length) {
+    root.replaceChildren();
+    return;
+  }
+  root.innerHTML = `<div class="pending-steers-header">${icon("message")}<span>Queued for this turn (${pending.length})</span></div>${pending.map(entry => `<div class="pending-steer" data-pending-steer="${escape(entry.id)}"><span class="pending-steer-text" title="${escape(entry.displayText)}">${escape(entry.displayText)}</span><span class="pending-steer-state">Waiting</span></div>`).join("")}`;
 }
 
 function resizeAgentComposer() {
@@ -268,6 +332,54 @@ async function addAgentFiles(files) {
   renderAgentAttachments();
 }
 
+let rewindTarget = null;
+
+function agentEntryText(entry) {
+  const item = entry?.item;
+  if (!item || item.type !== "userMessage") return "";
+  return (item.content || [])
+    .filter(part => part.type === "text" && typeof part.text === "string")
+    .map(part => part.text)
+    .join("\n");
+}
+
+function rewindableEntry(entry) {
+  if (!entry?.turnId || entry.pending || entry.failed || entry.live || entry.item?.internal) return false;
+  if (entry.item?.type !== "userMessage" || entry.steer) return false;
+  return state.agentTurns.get(entry.turnId)?.status !== "inProgress";
+}
+
+function latestRewindableEntry() {
+  const entries = [...state.agentItems.values()];
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (rewindableEntry(entries[index])) return entries[index];
+  }
+  return null;
+}
+
+function resetAgentHistoryView(threadId) {
+  state.agentTicket++;
+  state.agentItems = new Map();
+  state.agentTurns = new Map();
+  state.agentTurnsCursor = null;
+  state.agentCursor = null;
+  state.loadingEarlier = false;
+  state.agentActive = false;
+  agentTranscript.reset(threadId || "empty");
+  $("#agent-transcript").innerHTML = '<p class="empty">No conversation yet.</p>';
+}
+
+function openRewind(entry = latestRewindableEntry()) {
+  if (!state.agentThread) throw new Error("Start a conversation first.");
+  if (!rewindableEntry(entry)) throw new Error("No completed prompt is available to rewind.");
+  if (state.agentActive) throw new Error("Stop the current turn before rewinding this conversation.");
+  rewindTarget = { threadId: state.agentThread, turnId: entry.turnId, text: agentEntryText(entry) };
+  $("#rewind-quote").textContent = rewindTarget.text || "(Image-only message)";
+  $("#rewind-error").textContent = "";
+  $("#rewind-error").hidden = true;
+  $("#rewind-dialog").showModal();
+}
+
 const designCommands = [
   ["/help", "Show available commands", false],
   ["/status", "Workflow, role, model and usage", true],
@@ -280,6 +392,7 @@ const designCommands = [
   ["/open", "Open the workflow app", true],
   ["/export", "Export the workflow", true],
   ["/stop", "Stop the current turn", true],
+  ["/rewind", "Rewind before the last prompt", true],
   ["/compact", "Compact this conversation", true],
   ["/pwd", "Show the workflow directory", true],
   ["/clear", "Clear the composer and attachments", false],
@@ -321,18 +434,25 @@ function formatTokenCount(value) {
 function renderStatusUsage(threadId, usage, error = "") {
   const root = $("#status-usage");
   if (!$("#command-dialog").open || !root || root.dataset.threadId !== threadId) return;
-  const used = usage?.last?.totalTokens;
+  const total = usage?.total || {};
+  const last = usage?.last || {};
   const windowSize = usage?.modelContextWindow;
-  const percent = Number.isFinite(used) && used >= 0 && Number.isFinite(windowSize) && windowSize > 0
-    ? ` (${Math.round(Math.min(1, used / windowSize) * 1000) / 10}% context used)` : "";
+  const contextUsed = Number.isFinite(last.inputTokens) ? last.inputTokens : last.totalTokens;
+  const contextPercent = Number.isFinite(contextUsed) && contextUsed >= 0 && Number.isFinite(windowSize) && windowSize > 0
+    ? Math.min(100, Math.round(contextUsed / windowSize * 1000) / 10) : null;
+  const remaining = Number.isFinite(windowSize) && Number.isFinite(contextUsed) ? Math.max(0, windowSize - contextUsed) : undefined;
   const rows = [
-    ["Total tokens", `${formatTokenCount(usage?.total?.totalTokens)}${percent}`],
-    ["Input tokens", formatTokenCount(usage?.total?.inputTokens)],
-    ["Output tokens", formatTokenCount(usage?.total?.outputTokens)],
-    ["Context window", formatTokenCount(windowSize)],
-    ["Last request tokens", formatTokenCount(used)],
+    ["Total tokens (conversation)", formatTokenCount(total.totalTokens)],
+    ["Input tokens (cumulative)", formatTokenCount(total.inputTokens)],
+    ["Cached input (cumulative)", formatTokenCount(total.cachedInputTokens)],
+    ["Output tokens (cumulative)", formatTokenCount(total.outputTokens)],
+    ["Reasoning output (cumulative)", formatTokenCount(total.reasoningOutputTokens)],
+    ["Context used (last request)", `${formatTokenCount(contextUsed)}${contextPercent === null ? "" : ` / ${formatTokenCount(windowSize)} (${contextPercent}%)`}`],
+    ["Context remaining", formatTokenCount(remaining)],
+    ["Last request total", formatTokenCount(last.totalTokens)],
   ];
-  root.innerHTML = rows.map(([label, value]) => `<dt>${label}</dt><dd>${escape(value)}</dd>`).join("");
+  const progress = contextPercent === null ? "" : `<progress max="100" value="${contextPercent}" aria-label="Context used ${contextPercent}%"></progress>`;
+  root.innerHTML = rows.map(([label, value], index) => `<dt>${label}</dt><dd>${escape(value)}${index === 5 ? progress : ""}</dd>`).join("");
   const notice = $("#status-usage-error");
   if (notice) { notice.textContent = error; notice.hidden = !error; }
 }
@@ -365,7 +485,7 @@ async function runDesignCommand(raw) {
       const edges = state.definition?.requirements?.edges?.length || 0;
       const files = Object.keys(state.definition?.files || {}).length;
       const threadId = state.agentThread || "";
-      showCommandPanel("Session status", `<dl><dt>Workflow</dt><dd>${escape(state.definition?.manifest?.name || state.workflowId || "—")} <code>${escape(state.workflowId || "")}</code></dd><dt>Role</dt><dd>${escape(state.agentRole)}</dd><dt>Thread</dt><dd><code>${escape(threadId || "not started")}</code></dd><dt>Model</dt><dd>${escape(modelPicker.selection.model || "default")}</dd><dt>Effort</dt><dd>${escape(modelPicker.selection.effort || "default")}</dd><dt>Canvas</dt><dd>${nodes} blocks · ${edges} connections</dd><dt>Source files</dt><dd>${files}</dd><dt>Instances</dt><dd>${state.runs.length}</dd><dt>Directory</dt><dd><code>${escape(state.team?.directory || "—")}</code></dd></dl><h3>Token usage</h3><dl id="status-usage" data-thread-id="${escape(threadId)}"></dl><p id="status-usage-error" role="status" hidden></p>`);
+      showCommandPanel("Session status", `<dl><dt>Workflow</dt><dd>${escape(state.definition?.manifest?.name || state.workflowId || "—")} <code>${escape(state.workflowId || "")}</code></dd><dt>Mode</dt><dd>${escape(state.team?.mode || "solo")}</dd><dt>Role</dt><dd>${escape(state.agentRole)}</dd><dt>Thread</dt><dd><code>${escape(threadId || "not started")}</code></dd><dt>Model</dt><dd>${escape(modelPicker.selection.model || "default")}</dd><dt>Effort</dt><dd>${escape(modelPicker.selection.effort || "default")}</dd><dt>Sandbox</dt><dd>${escape(["designer", "architect", "builder", "benchmark", "regression"].includes(state.agentRole) ? $("#sandbox").value : "n/a")}</dd><dt>Canvas</dt><dd>${nodes} blocks · ${edges} connections</dd><dt>Source files</dt><dd>${files}</dd><dt>Instances</dt><dd>${state.runs.length}</dd><dt>Directory</dt><dd><code>${escape(state.team?.directory || "—")}</code></dd></dl><h3>Token usage</h3><dl id="status-usage" data-thread-id="${escape(threadId)}"></dl><p id="status-usage-error" role="status" hidden></p>`);
       renderStatusUsage(threadId, null);
       if (threadId) void refreshStatusUsage(threadId);
       break;
@@ -385,6 +505,7 @@ async function runDesignCommand(raw) {
     case "/open": window.open(`/apps/${state.workflowId}`, "_blank", "noopener"); break;
     case "/export": $("#export-workflow").click(); break;
     case "/stop": $("#stop-agent").click(); break;
+    case "/rewind": openRewind(); break;
     case "/compact":
       if (!state.agentThread) throw new Error("Start a conversation first.");
       setAgentState("Compacting…", true);
@@ -444,7 +565,7 @@ function renderLibrary() {
   $("#workflow-list").innerHTML = state.workflows.length ? state.workflows.map(workflow => {
     const count = counts.get(workflow.id) || 0;
     const picked = state.librarySelection.has(workflow.id);
-    return `<div class="workflow-row${workflow.id === state.workflowId ? " selected" : ""}${picked ? " picked" : ""}" data-workflow-row="${escape(workflow.id)}">${selecting ? `<label class="workflow-check" title="Select ${escape(workflow.name)}"><input type="checkbox" data-select-workflow="${escape(workflow.id)}"${picked ? " checked" : ""} aria-label="Select ${escape(workflow.name)}"></label>` : ""}<a class="workflow-link${workflow.id === state.workflowId ? " selected" : ""}" href="/?workflow=${escape(workflow.id)}" data-workflow="${escape(workflow.id)}">${icon("layers")}<div><strong>${escape(workflow.name)}</strong><small>${escape(workflow.error || `${count} instance${count === 1 ? "" : "s"}`)}</small></div></a>${selecting ? "" : `<button type="button" class="workflow-delete icon-button" data-delete-workflow="${escape(workflow.id)}" title="Delete template" aria-label="Delete template ${escape(workflow.name)}">${icon("trash")}</button>`}</div>`;
+    return `<div class="workflow-row${workflow.id === state.workflowId ? " selected" : ""}${picked ? " picked" : ""}" data-workflow-row="${escape(workflow.id)}">${selecting ? `<label class="workflow-check" title="Select ${escape(workflow.name)}"><input type="checkbox" data-select-workflow="${escape(workflow.id)}"${picked ? " checked" : ""} aria-label="Select ${escape(workflow.name)}"></label>` : ""}<a class="workflow-link${workflow.id === state.workflowId ? " selected" : ""}" href="/?workflow=${escape(workflow.id)}" data-workflow="${escape(workflow.id)}">${icon("layers")}<div><strong>${escape(workflow.name)}</strong><small>${escape(workflow.error || `${count} instance${count === 1 ? "" : "s"}`)}</small></div></a>${selecting ? "" : `<button type="button" class="workflow-rename icon-button" data-rename-workflow="${escape(workflow.id)}" title="Rename template" aria-label="Rename template ${escape(workflow.name)}">${icon("edit")}</button><button type="button" class="workflow-delete icon-button" data-delete-workflow="${escape(workflow.id)}" title="Delete template" aria-label="Delete template ${escape(workflow.name)}">${icon("trash")}</button>`}</div>`;
   }).join("") : '<p class="empty">A home for your workflows.<br>Create your first to get started.</p>';
   $("#workflow-count").textContent = String(state.workflows.length);
   $("#template-select-toggle").hidden = !state.workflows.length;
@@ -500,11 +621,24 @@ async function refreshTeam() {
 function renderTeam() {
   const roles = state.team?.roles || {};
   const active = state.team?.active || {};
-  $("#architect-state").textContent = active.architect ? "working" : roles.architect ? "ready" : "new";
+  const solo = !appId && state.team?.mode === "solo";
+  document.body.classList.toggle("solo-mode", solo);
+  $("#agent-mode").hidden = Boolean(appId);
+  $("#agent-mode").textContent = solo ? "Solo" : "Team";
+  $("#agent-mode").title = solo ? "One designer owns the loop. Switch to team mode for a large design." : "A design team is active. Switch to one designer.";
+  $("#role-designer").hidden = !solo;
+  $("#role-architect").hidden = solo;
+  $("#role-builder").hidden = solo;
+  if (solo) {
+    $("#architect-state").textContent = active.designer ? "working" : roles.designer ? "ready" : "new";
+    $("#architect-dot").dataset.state = active.designer ? "active" : roles.designer ? "ready" : "idle";
+  } else {
+    $("#architect-state").textContent = active.architect ? "working" : roles.architect ? "ready" : "new";
+    $("#architect-dot").dataset.state = active.architect ? "active" : roles.architect ? "ready" : "idle";
+  }
   $("#builder-state").textContent = active.builder ? "working" : roles.builder ? "ready" : "not started";
   $("#benchmark-state").textContent = active.benchmark ? "working" : roles.benchmark ? "ready" : "not started";
   $("#regression-state").textContent = active.regression ? "working" : roles.regression ? "ready" : "not started";
-  $("#architect-dot").dataset.state = active.architect ? "active" : roles.architect ? "ready" : "idle";
   $("#builder-dot").dataset.state = active.builder ? "active" : roles.builder ? "ready" : "idle";
   $("#benchmark-dot").dataset.state = active.benchmark ? "active" : roles.benchmark ? "ready" : "idle";
   $("#regression-dot").dataset.state = active.regression ? "active" : roles.regression ? "ready" : "idle";
@@ -513,6 +647,30 @@ function renderTeam() {
   const directory = state.team?.directory || "";
   $("#agent-directory").textContent = directory;
   $("#agent-directory").title = directory;
+  syncSandbox();
+}
+
+function syncSandbox() {
+  const sandbox = state.team?.sandboxes?.[state.agentRole] || "workspace-write";
+  $("#sandbox").value = sandbox;
+}
+
+function openTeamReset() {
+  if (!state.workflowId) throw new Error("Select a template first.");
+  const roles = state.team?.roles || {};
+  const solo = state.team?.mode === "solo";
+  let existing = 0;
+  for (const input of document.querySelectorAll('#team-reset-form input[name="role"]')) {
+    const visible = solo ? input.value === "designer" : input.value !== "designer";
+    input.closest("label").hidden = !visible;
+    const hasThread = Boolean(roles[input.value]);
+    input.checked = visible && hasThread;
+    input.disabled = !visible || !hasThread;
+    if (visible && hasThread) existing++;
+  }
+  if (!existing) throw new Error("This design has no saved conversation to reset.");
+  document.querySelector('#team-reset-form input[name="includeState"]').checked = false;
+  showDialog("#team-reset-dialog");
 }
 
 function selectTab(tab) {
@@ -533,18 +691,22 @@ async function selectWorkflow(id) {
   const requestedRun = new URL(location.href).searchParams.get("run");
   if (appId && !requestedRun && new URL(location.href).searchParams.get("view") === "workflow") $("#app-view").dataset.section = "workflow";
   const version = ++state.selectedVersion;
-  const definition = await api(`/workflows/${id}`);
+  let definition = await api(`/workflows/${id}`);
+  try { definition = await removePhaseArtifacts(definition); } catch {}
   if (version !== state.selectedVersion) return;
   state.workflowId = id;
   document.body.classList.remove("library-open");
   state.definition = definition;
   state.selectedBlock = null;
+  state.lastArrange = null;
   state.dirtyBlock = false;
   state.worker = null;
   state.run = null;
   state.runEvents = [];
   state.runCursor = null;
   state.runs = [];
+  state.runSelecting = false;
+  state.runSelection.clear();
   state.team = null;
   state.openFiles = new Set([definition.manifest.entry]);
   state.instanceFile = null;
@@ -556,6 +718,7 @@ async function selectWorkflow(id) {
   document.title = `${definition.manifest.name} · Codex Design`;
   $("#project-label").textContent = "Execution directory selected at run time";
   updateHeader();
+  $("#rename-workflow").hidden = false;
   $("#export-workflow").disabled = false;
   $("#open-app").hidden = false;
   $("#open-app").href = `/apps/${id}`;
@@ -567,7 +730,8 @@ async function selectWorkflow(id) {
   renderPreview();
   selectTab(state.tab);
   await refreshTeam();
-  await selectAgent(state.team?.roles?.[state.agentRole] || null, null, state.agentRole, false);
+  const role = !appId && state.team?.mode === "solo" ? "designer" : state.agentRole;
+  await selectAgent(state.team?.roles?.[role] || null, null, role, false);
   await refreshRuns();
   if (appId) {
     if (requestedRun) {
@@ -595,9 +759,12 @@ async function refreshDefinition() {
   renderPreview();
   if (state.tab === "source") renderSource();
   await refreshTeam();
-  if (["architect", "builder"].includes(state.agentRole)) {
-    const expected = state.team?.roles?.[state.agentRole] || null;
-    if (state.agentThread !== expected && !state.agentThread) await selectAgent(expected, null, state.agentRole, false);
+  if (!appId && state.team?.mode === "solo" && state.agentRole !== "designer") {
+    await selectAgent(state.team?.roles?.designer || null, null, "designer");
+  } else if (!appId && state.team?.mode === "team" && ["designer", "architect", "builder"].includes(state.agentRole)) {
+    const role = state.agentRole === "designer" ? "architect" : state.agentRole;
+    const expected = state.team?.roles?.[role] || null;
+    if (state.agentRole !== role || (state.agentThread !== expected && !state.agentThread)) await selectAgent(expected, null, role);
   }
   if (appId) { renderRunNavigation(); renderApp(); }
 }
@@ -606,7 +773,7 @@ async function saveFile(name, content, revision = state.definition.revision) {
   const id = state.workflowId;
   if (state.saving) throw new Error("A save is still in progress. Wait for it to finish.");
   state.saving = true;
-  const controls = [...document.querySelectorAll('#add-block, #canvas-node-kind, #group-blocks, #connect-blocks, #save-source, #block-form input, #block-form select, #block-form textarea, #block-form button')];
+  const controls = [...document.querySelectorAll('#add-block, #canvas-node-kind, #connect-blocks, #save-source, #block-form input, #block-form select, #block-form textarea, #block-form button')];
   controls.forEach(control => { control.disabled = true; });
   try {
     const definition = await api(`/workflows/${id}/file`, { method: "PUT", data: { name, content, revision } });
@@ -620,8 +787,20 @@ async function saveFile(name, content, revision = state.definition.revision) {
   } finally {
     state.saving = false;
     controls.forEach(control => { control.disabled = false; });
-    $("#group-blocks").disabled = canvas.selected.size < 2 || state.dirtyBlock;
   }
+}
+
+async function removePhaseArtifacts(definition) {
+  const graph = definition?.requirements;
+  const phases = graph?.nodes?.filter(node => node.kind === "phase") || [];
+  const hasGroups = Array.isArray(graph?.groups) && graph.groups.length;
+  if (!phases.length && !hasGroups) return definition;
+  const next = structuredClone(graph);
+  const removed = new Set(phases.map(node => node.id));
+  next.nodes = next.nodes.filter(node => !removed.has(node.id));
+  next.edges = next.edges.filter(edge => !removed.has(edge.from) && !removed.has(edge.to));
+  delete next.groups;
+  return api(`/workflows/${definition.manifest.id}/file`, { method: "PUT", data: { name: "requirements.json", content: `${JSON.stringify(next, null, 2)}\n`, revision: definition.revision } });
 }
 
 async function saveGraph(graph, revision = state.definition.revision) {
@@ -633,8 +812,9 @@ function renderGraph() {
   canvas.sync();
   state.selectedBlock = canvas.primary;
   const { nodes, edges } = state.definition.requirements;
-  const symbols = { task: "panel", agent: "chat", decision: "decision", parallel: "branch", loop: "refresh", review: "shield", input: "import", output: "export", artifact: "file", note: "book" };
+  const symbols = { task: "panel", agent: "chat", decision: "decision", parallel: "branch", merge: "merge", loop: "refresh", review: "shield", schedule: "clock", input: "import", output: "export", artifact: "file", note: "book" };
   const existing = new Map([...$("#graph-blocks").children].map(element => [element.dataset.block, element]));
+  const fallbacks = fallbackNodePositions(nodes);
   nodes.forEach((node, index) => {
     let element = existing.get(node.id);
     if (!element) {
@@ -649,7 +829,7 @@ function renderGraph() {
     existing.delete(node.id);
     const associated = Boolean(node.implementation?.length);
     const kind = Object.hasOwn(symbols, node.kind) ? node.kind : "task";
-    const position = node.position || { x: 60 + (index % 3) * 290, y: 70 + Math.floor(index / 3) * 190 };
+    const position = node.position || fallbacks[index];
     element.className = `requirement-block${associated ? " associated" : ""}${node.verified ? " verified" : ""}${canvas.selected.has(node.id) ? " selected" : ""}`;
     element.dataset.kind = kind;
     element.dataset.state = node.needsUpdate ? "needs-update" : node.verified ? "accepted" : associated ? "associated" : "preset";
@@ -659,69 +839,21 @@ function renderGraph() {
     element.innerHTML = `<button type="button" class="block-port port-in" data-port="in" aria-label="Connect to ${escape(node.title)}" title="Connect to this block"></button><div class="block-topline"><span class="block-state">${node.needsUpdate ? "NEEDS UPDATE" : node.verified ? "ACCEPTED BY USER" : associated ? "IMPLEMENTATION LINKED" : "PRESET · NOT IMPLEMENTED"}</span><span class="block-kind" role="img" aria-label="${kind} preset" title="${kind} · Visual preset type">${icon(symbols[kind])}</span></div><strong>${escape(node.title)}</strong><p>${escape(node.description || "Describe this part's purpose…")}</p><button type="button" class="block-port port-out" data-port="out" aria-label="Connect from ${escape(node.title)}" title="Connect from this block"></button>`;
     const intent = [["inputs", "Input"], ["outputs", "Output"], ["constraints", "Rules"]].filter(([field]) => node[field]);
     if (intent.length) element.insertAdjacentHTML("beforeend", `<div class="block-intent">${intent.map(([field, label]) => `<span title="${escape(node[field])}">${label}</span>`).join("")}</div>`);
+    const flow = [["workers", "workers"], ["queueCapacity", "queue"], ["batchSize", "batch"], ["flushAfterMs", "flush"]].filter(([field]) => node[field] !== undefined);
+    if (flow.length) element.insertAdjacentHTML("beforeend", `<div class="block-intent block-flow-intent">${flow.map(([field, label]) => `<span title="${field}: ${node[field]}">${label} ${field === "flushAfterMs" ? `${node[field]}ms` : node[field]}</span>`).join("")}</div>`);
   });
   for (const element of existing.values()) element.remove();
   $("#graph-empty").hidden = Boolean(nodes.length);
-  renderGroupFrames();
   renderEdges(edges);
   $(".requirements-layout").classList.toggle("has-selection", nodes.some(node => node.id === state.selectedBlock));
   $("#block-count").textContent = String(nodes.length);
   $("#block-count").hidden = !nodes.length;
-  $("#group-blocks").disabled = canvas.selected.size < 2 || state.saving || state.dirtyBlock;
+  updateArrangeButton();
   updateCanvasSize(nodes);
 }
 
-function renderGroupFrames() {
-  const groups = state.definition?.requirements.groups || [];
-  const existing = new Map([...groupLayer.children].map(element => [element.dataset.group, element]));
-  for (const group of groups) {
-    let frame = existing.get(group.id);
-    if (!frame) {
-      frame = document.createElement("section");
-      frame.className = "canvas-group";
-      frame.dataset.group = group.id;
-      frame.innerHTML = `<header>${icon("layers")}<strong></strong><span class="canvas-group-count"></span><button type="button" data-edit-group="${escape(group.id)}" title="Rename phase" aria-label="Rename phase">${icon("code")}</button><button type="button" data-ungroup="${escape(group.id)}" title="Ungroup blocks" aria-label="Ungroup blocks">${icon("close")}</button></header>`;
-      groupLayer.append(frame);
-    }
-    existing.delete(group.id);
-    frame.querySelector("strong").textContent = group.title;
-    frame.querySelector(".canvas-group-count").textContent = group.members.length;
-    frame.classList.toggle("selected", group.members.every(id => canvas.selected.has(id)));
-    frame.setAttribute("aria-label", `Phase: ${group.title}`);
-  }
-  for (const element of existing.values()) element.remove();
-  updateGroupBounds();
-}
-
-function updateGroupBounds() {
-  const blocks = new Map([...$("#graph-blocks").children].map(element => [element.dataset.block, element]));
-  for (const frame of groupLayer.children) {
-    const group = state.definition?.requirements.groups?.find(group => group.id === frame.dataset.group);
-    const members = (group?.members || []).map(id => blocks.get(id)).filter(Boolean);
-    if (!members.length) continue;
-    const left = Math.max(0, Math.min(...members.map(element => parseFloat(element.style.left))) - 22);
-    const top = Math.max(0, Math.min(...members.map(element => parseFloat(element.style.top))) - 48);
-    frame.style.left = `${left}px`;
-    frame.style.top = `${top}px`;
-    frame.style.width = `${Math.max(...members.map(element => parseFloat(element.style.left) + element.offsetWidth)) + 22 - left}px`;
-    frame.style.height = `${Math.max(...members.map(element => parseFloat(element.style.top) + element.offsetHeight)) + 22 - top}px`;
-  }
-}
-
-function openGroupDialog(id) {
-  canvas.ensureEditable();
-  const group = state.definition?.requirements.groups?.find(group => group.id === id);
-  if (!group) return;
-  state.editingGroup = id;
-  state.groupRevision = state.definition.revision;
-  $("#group-form input").value = group.title;
-  showDialog("#group-dialog");
-}
-
 function renderEdges(edges = state.definition.requirements.edges) {
-  updateGroupBounds();
-  const headers = [...groupLayer.children].map(frame => ({ id: `phase-header/${frame.dataset.group}`, x: parseFloat(frame.style.left), y: parseFloat(frame.style.top), width: frame.offsetWidth, height: 30 }));
-  const routes = edgeRouter.route([...measureBlocks($("#graph-blocks")), ...headers], edges);
+  const routes = edgeRouter.route(measureBlocks($("#graph-blocks")), edges);
   $("#graph-edges").innerHTML = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10" fill="currentColor" /></marker></defs>${edges.map((edge, index) => {
     const route = routes[index];
     if (!route) return "";
@@ -776,13 +908,13 @@ function trackPointerDrag(event, move, finish = () => {}) {
   element.setPointerCapture(pointerId);
 }
 
-function startDrag(event, id, groupDrag = false) {
+function startDrag(event, id) {
   if (event.button !== 0) return;
   event.stopPropagation();
   if (event.target.closest("[data-port]")) { event.preventDefault(); return; }
   if (state.saving || state.dirtyBlock && state.selectedBlock !== id) return;
   event.preventDefault();
-  if (!groupDrag && !canvas.activate(event, id)) return;
+  if (!canvas.activate(event, id)) return;
   const elements = [...$("#graph-blocks").children].filter(element => canvas.selected.has(element.dataset.block));
   const positions = elements.map(element => ({ element, left: parseFloat(element.style.left), top: parseFloat(element.style.top) }));
   const start = { x: event.clientX, y: event.clientY };
@@ -804,7 +936,7 @@ function startDrag(event, id, groupDrag = false) {
     state.dragging = false;
     if (cancelled) { renderGraph(); return; }
     if (state.selectedVersion !== version) return;
-    if (!moved) { if (!groupDrag && canvas.selected.size > 1) selectBlock(id); return; }
+    if (!moved) { if (canvas.selected.size > 1) selectBlock(id); return; }
     const graph = structuredClone(state.definition.requirements);
     for (const { element } of positions) graph.nodes.find(node => node.id === element.dataset.block).position = { x: parseFloat(element.style.left), y: parseFloat(element.style.top) };
     handle(() => saveGraph(graph, revision))();
@@ -815,17 +947,24 @@ function renderInspector() {
   const revision = state.definition?.revision;
   const node = state.definition?.requirements.nodes.find(item => item.id === state.selectedBlock);
   if (!node) { $("#block-inspector").innerHTML = '<p class="inspector-empty">Select a block to edit its purpose and acceptance criteria.</p>'; return; }
-  const kinds = ["task", "agent", "decision", "parallel", "loop", "review", "input", "output", "artifact", "note"];
+  const kinds = ["task", "agent", "decision", "parallel", "merge", "loop", "review", "schedule", "input", "output", "artifact", "note"];
   const kind = kinds.includes(node.kind) ? node.kind : "task";
   const linked = state.definition.requirements.edges.map((edge, index) => ({ edge, index })).filter(({ edge }) => edge.from === node.id || edge.to === node.id);
-  $("#block-inspector").innerHTML = `<form id="block-form"><span class="eyebrow">FUNCTIONAL PRESET · ${escape(node.id)}</span><label>Title<input name="title" value="${escape(node.title)}" required></label><label>Visual node type<select name="kind" aria-describedby="block-kind-help">${kinds.map(value => `<option value="${value}"${value === kind ? " selected" : ""}>${value}</option>`).join("")}</select><small id="block-kind-help">Appearance only; does not define execution behavior or status.</small></label><label>Purpose<textarea name="description" rows="5">${escape(node.description)}</textarea></label><label>Acceptance criteria<textarea name="acceptance" rows="4">${escape(node.acceptance || "")}</textarea></label><label>Implementation references<textarea name="implementation" rows="2" placeholder="Linked by the design team">${escape((node.implementation || []).join("\n"))}</textarea></label><label><span><input type="checkbox" name="verified"${node.verified ? " checked" : ""}> Accepted by user</span></label><footer><button type="button" id="delete-block">Delete</button><button type="button" id="discard-block">Discard draft</button><button type="submit" class="primary">Save</button></footer></form><section class="block-links"><h3>Relationships</h3>${linked.length ? linked.map(({ edge, index }) => `<p>${escape(edge.from)} → ${escape(edge.to)}<button data-delete-edge="${index}" aria-label="Delete relationship">×</button></p>`).join("") : '<p>No relationships.</p>'}</section>`;
+  const kindHelp = kind === "parallel" ? "Design intent for concurrency and bounded input. Implement with ctx.parallel, queues or another suitable runtime mechanism." : kind === "merge" ? "Design intent for batching and aggregation. Implement with a queue plus batch/timeout logic; the canvas does not execute it." : kind === "agent" ? "Marks an independent worker in the design. Runtime work must call ctx.agent." : kind === "schedule" ? "A timer or recurring task. Runtime work registers it with ctx.schedule and handles its event in handle()." : "Appearance only; does not define execution behavior or status.";
+  $("#block-inspector").innerHTML = `<form id="block-form"><span class="eyebrow">FUNCTIONAL PRESET · ${escape(node.id)}</span><label>Title<input name="title" value="${escape(node.title)}" required></label><label>Visual node type<select name="kind" aria-describedby="block-kind-help">${kinds.map(value => `<option value="${value}"${value === kind ? " selected" : ""}>${value}</option>`).join("")}</select><small id="block-kind-help">${escape(kindHelp)}</small></label><label>Purpose<textarea name="description" rows="5">${escape(node.description)}</textarea></label><label>Acceptance criteria<textarea name="acceptance" rows="4">${escape(node.acceptance || "")}</textarea></label><label>Implementation references<textarea name="implementation" rows="2" placeholder="Linked by the design team">${escape((node.implementation || []).join("\n"))}</textarea></label><label><span><input type="checkbox" name="verified"${node.verified ? " checked" : ""}> Accepted by user</span></label><footer><button type="button" id="delete-block">Delete</button><button type="button" id="discard-block">Discard draft</button><button type="submit" class="primary">Save</button></footer></form><section class="block-links"><h3>Relationships</h3>${linked.length ? linked.map(({ edge, index }) => `<p>${escape(edge.from)} → ${escape(edge.to)}<button data-delete-edge="${index}" aria-label="Delete relationship">×</button></p>`).join("") : '<p>No relationships.</p>'}</section>`;
   $("#block-form textarea[name=description]").closest("label").insertAdjacentHTML("afterend", `<details class="block-contract"><summary>Inputs, outputs & constraints</summary>${[["inputs", "What this part receives"], ["outputs", "What it should produce"], ["constraints", "Rules, limits and open questions"]].map(([field, label]) => `<label>${label}<textarea name="${field}" rows="3" maxlength="4000">${escape(node[field] || "")}</textarea></label>`).join("")}</details>`);
-  $("#block-form footer").insertAdjacentHTML("beforebegin", `<div class="block-quick-actions"><button type="button" id="add-next-block">${icon("plus")}Add next</button>${kind === "decision" ? `<button type="button" id="add-branches">${icon("branch")}Yes / No branches</button>` : ""}</div>`);
+  const flowFields = kind === "parallel"
+    ? `<fieldset class="block-flow-fields"><legend>Concurrency intent</legend><label>Workers<input type="number" name="workers" min="1" max="32" step="1" value="${node.workers ?? 4}"></label><label>Queue capacity<input type="number" name="queueCapacity" min="1" max="10000" step="1" value="${node.queueCapacity ?? 4}"></label><small>How many items may wait at this stage before upstream work is blocked.</small></fieldset>`
+    : kind === "merge"
+      ? `<fieldset class="block-flow-fields"><legend>Merge intent</legend><label>Batch size<input type="number" name="batchSize" min="1" max="10000" step="1" value="${node.batchSize ?? 5}"></label><label>Flush after (ms)<input type="number" name="flushAfterMs" min="0" max="86400000" step="100" value="${node.flushAfterMs ?? 30000}"></label><label>Merge workers<input type="number" name="workers" min="1" max="32" step="1" value="${node.workers ?? 1}"></label><small>Design intent: wait for the batch or the timeout, then forward one merged item.</small></fieldset>`
+      : "";
+  if (flowFields) $("#block-form textarea[name=acceptance]").closest("label").insertAdjacentHTML("afterend", flowFields);
+  $("#block-form footer").insertAdjacentHTML("beforebegin", `<div class="block-quick-actions"><button type="button" id="add-next-block">${icon("plus")}Add next</button>${kind === "decision" ? `<button type="button" id="add-branches">${icon("branch")}Yes / No branches</button>` : ""}${kind === "parallel" ? `<button type="button" id="add-parallel-agents">${icon("chat")}Add 3 agent workers</button>` : ""}</div>`);
   $("#add-next-block").onclick = handle(() => addRelatedBlocks(node.id, false));
   if ($("#add-branches")) $("#add-branches").onclick = handle(() => addRelatedBlocks(node.id, true));
+  if ($("#add-parallel-agents")) $("#add-parallel-agents").onclick = handle(() => addParallelAgents(node.id));
   $("#block-form").addEventListener("input", () => {
     state.dirtyBlock = true;
-    $("#group-blocks").disabled = true;
     for (const button of document.querySelectorAll(".block-quick-actions button")) button.disabled = true;
   });
   $("#block-form").addEventListener("submit", handle(async event => {
@@ -833,9 +972,13 @@ function renderInspector() {
     const form = new FormData(event.target);
     const graph = structuredClone(state.definition.requirements);
     const target = graph.nodes.find(item => item.id === node.id);
-    const changed = ["title", "description", "acceptance", "inputs", "outputs", "constraints"].some(key => (target[key] || "") !== form.get(key));
+    const numericFields = ["workers", "queueCapacity", "batchSize", "flushAfterMs"];
+    const submitted = Object.fromEntries(numericFields.map(field => [field, form.get(field) === null || form.get(field) === "" ? undefined : Number(form.get(field))]));
+    const changed = ["title", "description", "acceptance", "inputs", "outputs", "constraints"].some(key => (target[key] || "") !== form.get(key))
+      || numericFields.some(field => target[field] !== submitted[field]);
     Object.assign(target, { title: form.get("title"), kind: form.get("kind"), description: form.get("description"), acceptance: form.get("acceptance"), implementation: form.get("implementation").split("\n").map(value => value.trim()).filter(Boolean), verified: form.has("verified") });
     for (const field of ["inputs", "outputs", "constraints"]) if (form.get(field) || target[field] !== undefined) target[field] = form.get(field);
+    for (const field of numericFields) { if (submitted[field] === undefined) delete target[field]; else target[field] = submitted[field]; }
     if (changed && target.implementation.length) { target.needsUpdate = true; target.verified = false; }
     await saveGraph(graph, revision);
     state.dirtyBlock = false;
@@ -863,7 +1006,11 @@ function zoom(value, event) {
 
 function renderPreview() {
   if (state.definition) {
-    renderPanels($("#preview-panels"), state.definition.ui, { preview: true });
+    const custom = state.definition.ui.mode === "custom";
+    if (!custom) renderPanels($("#preview-panels"), state.definition.ui, { preview: true });
+    else $("#preview-panels").innerHTML = "";
+    $("#preview-custom").hidden = !custom;
+    if (custom) renderCustom($("#preview-custom"), state.definition.customUrl, customContext({ outputs: state.definition.ui.preview || {}, preview: true, section: $("#preview-view").dataset.section }));
     previewFlow.set(state.definition.flow, { key: `design:${state.workflowId}`, preview: true });
     applyApplicationSection($("#preview-view"));
   }
@@ -902,6 +1049,9 @@ async function refreshRuns() {
 function renderRunNavigation() {
   const runs = state.runs.map(run => state.run?.id === run.id ? { ...run, status: state.run.status } : run);
   if (state.run && !runs.some(run => run.id === state.run.id)) runs.unshift({ id: state.run.id, status: state.run.status, createdAt: state.run.createdAt });
+  const known = new Set(runs.map(run => run.id));
+  state.runSelection = new Set([...state.runSelection].filter(id => known.has(id)));
+  const selecting = state.runSelecting;
   const template = $("#app-template");
   template.classList.toggle("selected", !state.run);
   template.setAttribute("aria-pressed", String(!state.run));
@@ -909,7 +1059,12 @@ function renderRunNavigation() {
   $("#app-template-version").textContent = state.definition?.revision ? `Current · ${state.definition.revision.slice(0, 7)}` : "Latest design";
   const rail = $("#app-run-list");
   if (rail) {
-    const markup = runs.length ? runs.map(run => `<button type="button" class="app-run-link${run.id === state.run?.id ? " selected" : ""}" data-run="${escape(run.id)}"><span class="instance-state" data-state="${escape(run.status)}"></span><span><strong>${escape(new Date(run.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong><small>${escape(statusLabel(run.status))}${run.error ? ` · ${escape(run.error.slice(0, 42))}` : ""}</small></span></button>`).join("") : '<p class="empty">No instances yet.<br>Start one to run this template.</p>';
+    const markup = runs.length ? runs.map(run => {
+      const picked = state.runSelection.has(run.id);
+      const deletable = deletableRunStatuses.has(run.status);
+      const checkbox = selecting ? `<label class="instance-check" title="${deletable ? "Select instance" : "Stop this instance before deleting it"}"><input type="checkbox" data-select-run="${escape(run.id)}"${picked ? " checked" : ""}${deletable ? "" : " disabled"} aria-label="Select instance ${escape(run.id)}"></label>` : "";
+      return `<div class="app-run-row${picked ? " picked" : ""}" data-run-row="${escape(run.id)}">${checkbox}<button type="button" class="app-run-link${run.id === state.run?.id ? " selected" : ""}" data-run="${escape(run.id)}"><span class="instance-state" data-state="${escape(run.status)}"></span><span><strong>${escape(new Date(run.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong><small>${escape(instanceStatus(run))}${run.persistent ? ` · ${run.pendingEvents || 0} queued` : ""}${run.error ? ` · ${escape(run.error.slice(0, 42))}` : ""}</small></span></button></div>`;
+    }).join("") : '<p class="empty">No instances yet.<br>Start one to run this template.</p>';
     if (rail.dataset.markup !== markup) {
       const scroll = rail.scrollTop;
       rail.innerHTML = markup;
@@ -917,6 +1072,49 @@ function renderRunNavigation() {
       rail.scrollTop = scroll;
     }
   }
+  const toggle = $("#app-run-select-toggle");
+  if (toggle) {
+    toggle.hidden = !runs.length;
+    toggle.textContent = selecting ? "Done" : "Select";
+    toggle.setAttribute("aria-pressed", String(selecting));
+  }
+  const bulk = $("#app-run-bulk");
+  if (bulk) bulk.hidden = !selecting;
+  $("#app-run-selection-count").textContent = String(state.runSelection.size);
+  $("#app-run-bulk-delete").disabled = !state.runSelection.size;
+}
+
+function runForSelection(id) {
+  const run = state.runs.find(item => item.id === id) || (state.run?.id === id ? state.run : null);
+  return run && state.run?.id === id ? { ...run, status: state.run.status } : run;
+}
+
+function toggleRunSelection(id) {
+  const run = runForSelection(id);
+  if (!run || !deletableRunStatuses.has(run.status)) return;
+  if (state.runSelection.has(id)) state.runSelection.delete(id);
+  else state.runSelection.add(id);
+  const row = [...document.querySelectorAll("#app-run-list [data-run-row]")].find(item => item.dataset.runRow === id);
+  const selected = state.runSelection.has(id);
+  row?.classList.toggle("picked", selected);
+  const input = row?.querySelector("[data-select-run]");
+  if (input) input.checked = selected;
+  $("#app-run-selection-count").textContent = String(state.runSelection.size);
+  $("#app-run-bulk-delete").disabled = !state.runSelection.size;
+}
+
+async function deleteInstances(ids) {
+  const selected = [...new Set(ids)].map(runForSelection).filter(Boolean);
+  if (!selected.length) return;
+  const active = selected.filter(run => !deletableRunStatuses.has(run.status));
+  if (active.length) throw new Error(`Stop ${active.length} active or paused instance${active.length === 1 ? "" : "s"} before deleting them.`);
+  if (!confirm(`Delete ${selected.length} instance${selected.length === 1 ? "" : "s"} and their pinned files? This cannot be undone.`)) return;
+  const currentDeleted = selected.some(run => run.id === state.run?.id);
+  await api("/runs/delete", { method: "POST", data: { ids: selected.map(run => run.id) } });
+  state.runSelecting = false;
+  state.runSelection.clear();
+  if (currentDeleted) await selectNewestRunOrEmpty();
+  else await refreshRuns();
 }
 
 function renderPreviewRuns() {
@@ -924,7 +1122,7 @@ function renderPreviewRuns() {
   if (!root) return;
   const runs = state.runs.slice(0, 6);
   root.hidden = !runs.length;
-  const markup = runs.length ? `<span class="eyebrow">RECENT TEST RUNS</span><div class="preview-run-list">${runs.map(run => `<a class="preview-run" href="/apps/${encodeURIComponent(state.workflowId)}?run=${encodeURIComponent(run.id)}" target="_blank" rel="noopener"><span class="instance-state" data-state="${escape(run.status)}"></span><strong>${escape(new Date(run.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong><small>${escape(statusLabel(run.status))}</small></a>`).join("")}</div>` : "";
+  const markup = runs.length ? `<span class="eyebrow">RECENT TEST RUNS</span><div class="preview-run-list">${runs.map(run => `<a class="preview-run" href="/apps/${encodeURIComponent(state.workflowId)}?run=${encodeURIComponent(run.id)}" target="_blank" rel="noopener"><span class="instance-state" data-state="${escape(run.status)}"></span><strong>${escape(new Date(run.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong><small>${escape(instanceStatus(run))}</small></a>`).join("")}</div>` : "";
   if (root.dataset.markup !== markup) {
     const scroll = root.querySelector(".preview-run-list")?.scrollLeft || 0;
     root.innerHTML = markup;
@@ -945,7 +1143,7 @@ async function selectRun(id) {
   state.instanceFileRevision = null;
   state.instanceFileDirty = false;
   state.instanceFilesRun = null;
-  if (appId) history.replaceState(null, "", `/apps/${appId}?run=${encodeURIComponent(run.id)}`);
+  if (appId) history.replaceState(null, "", applicationPath(appId, { run: run.id }));
   else history.replaceState(null, "", `/?workflow=${encodeURIComponent(workflow)}&run=${encodeURIComponent(run.id)}`);
   state.runEvents = [];
   state.runCursor = null;
@@ -960,11 +1158,13 @@ async function selectTemplate() {
   state.run = null;
   state.runEvents = [];
   state.runCursor = null;
+  state.runSelecting = false;
+  state.runSelection.clear();
   state.instanceFile = null;
   state.instanceFileRevision = null;
   state.instanceFileDirty = false;
   state.instanceFilesRun = null;
-  if (appId) history.replaceState(null, "", `/apps/${appId}?view=workflow`);
+  if (appId) history.replaceState(null, "", applicationPath(appId, { view: appFullscreen ? null : "workflow" }));
   $("#app-view").dataset.section = "workflow";
   $("#run-detail").innerHTML = '<p class="empty">Select an instance to inspect its actual execution.</p>';
   renderRunNavigation();
@@ -1058,15 +1258,21 @@ function renderApp() {
   const run = state.run;
   $("#project-label").textContent = run?.project || "Execution directory selected at run time";
   const busy = run && ["running", "waiting_review", "pausing", "paused", "stopping"].includes(run.status);
-  $("#app-run-status").textContent = run ? statusLabel(run.status) : "Template";
+  const queueable = ["running", "waiting_review", "pausing", "paused", "interrupted", "cancelled", "failed"];
+  const canEvent = Boolean(run?.persistent && queueable.includes(run.status));
+  const canControl = Boolean(run && queueable.includes(run.status));
+  $("#app-run-status").textContent = instanceStatus(run);
   $("#app-run-version").textContent = run
-    ? `Run instance · ${new Date(run.createdAt).toLocaleString()} · Version ${run.revision.slice(0, 7)} · ${run.project}`
+    ? `Run instance · ${new Date(run.createdAt).toLocaleString()} · Version ${run.revision.slice(0, 7)}${run.persistent ? ` · Persistent${run.pendingEvents ? ` · ${run.pendingEvents} queued` : ""}` : ""} · ${run.project}`
     : `Current definition · Version ${state.definition.revision.slice(0, 7)} · ${state.definition.flow.nodes.length} planned nodes`;
   $("#app-run-status").dataset.state = run?.status || "template";
   const steps = Object.values(run?.checkpoints || {});
-  $("#app-progress-label").textContent = run ? `${steps.filter(step => step.status === "done").length} / ${steps.length} STEPS · ${Object.keys(run.agents).length} WORKERS` : "TEMPLATE · NOT EXECUTED";
+  const activeNode = run?.flow?.nodes?.find(node => node.status === "running") || run?.flow?.nodes?.find(node => node.status === "waiting_review");
+  const liveLabel = activeNode ? ` · ${activeNode.status === "waiting_review" ? "REVIEW" : "RUNNING"}: ${activeNode.title.slice(0, 36)}` : "";
+  $("#app-progress-label").textContent = run ? `${steps.filter(step => step.status === "done").length} / ${steps.length} STEPS · ${Object.keys(run.agents).length} WORKERS${run.persistent ? ` · ${run.pendingEvents || 0} QUEUED` : ""}${liveLabel}` : "TEMPLATE · NOT EXECUTED";
   $("#app-edit-template").hidden = Boolean(run);
   $("#app-edit-template").href = `/?workflow=${encodeURIComponent(state.workflowId)}`;
+  $("#app-fullscreen").href = applicationPath(state.workflowId, { full: true, run: run?.id || null });
   $("#app-pause-run").hidden = !busy;
   $("#app-pause-run").textContent = run?.control?.pauseRequested ? "Continue" : "Pause";
   $("#stop-app-run").hidden = !busy || run?.status === "stopping";
@@ -1074,28 +1280,61 @@ function renderApp() {
   $("#app-rerun-run").textContent = run && ["failed", "interrupted", "cancelled"].includes(run.status) ? "Retry" : "Rerun";
   $("#app-delete-run").hidden = !run || busy;
   $("#inspect-app-run").hidden = !run;
-  const runError = run?.error ? String(run.error).split("\n")[0] : "";
+  const runError = run?.error ? String(run.error).split("\n")[0] : run?.lastEventError ? `Last event failed: ${run.lastEventError}` : "";
   const errorRoot = $("#app-run-error");
   errorRoot.hidden = !runError;
-  errorRoot.title = run?.error || "";
+  errorRoot.title = run?.error || run?.lastEventError || "";
   errorRoot.innerHTML = runError ? `<span>${escape(runError)}</span><button type="button" data-open-run-error>Details</button>` : "";
   const reviewRoot = $("#app-reviews");
   renderReviews(reviewRoot, run);
   syncRoleControls();
   appFlow.set(run?.flow || state.definition.flow, { key: run?.id || `design:${state.workflowId}`, run });
-  renderPanels($("#app-panels"), run?.ui || state.definition.ui, { outputs: run?.outputs || state.definition.ui.preview || {}, events: state.runEvents, busy, onRun: handle(startRun) });
+  const ui = run?.ui || state.definition.ui;
+  const custom = ui.mode === "custom";
+  if (custom) {
+    $("#app-panels").innerHTML = "";
+    $("#app-custom").hidden = false;
+    renderCustom($("#app-custom"), run?.customUrl || state.definition.customUrl, customContext({ run, outputs: run?.outputs || ui.preview || {}, preview: !run, section: $("#app-view").dataset.section }));
+  } else {
+    $("#app-custom").hidden = true;
+    $("#app-custom").innerHTML = "";
+    $("#app-panels").hidden = false;
+    renderPanels($("#app-panels"), ui, { outputs: run?.outputs || ui.preview || {}, events: state.runEvents, busy, canEvent, canControl, onRun: handle(startRun), onEvent: handle(sendRunEvent), onControl: handle(sendRunControls) });
+  }
   applyApplicationSection($("#app-view"));
 }
 
 function applyApplicationSection(root) {
-  const section = root.dataset.section || "overview";
+  let section = root.dataset.section || "overview";
   const preview = root.id === "preview-view";
   const prefix = preview ? "preview" : "app";
-  root.querySelectorAll("[data-app-section]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.appSection === section)));
+  const custom = ((preview ? state.definition?.ui : state.run?.ui || state.definition?.ui)?.mode === "custom");
+  if (!preview && appFullscreen) {
+    section = "overview";
+    root.dataset.section = section;
+  }
+  if (custom && section === "results") {
+    section = "overview";
+    root.dataset.section = section;
+  }
+  root.querySelectorAll("[data-app-section]").forEach(button => {
+    button.hidden = custom && button.dataset.appSection === "results";
+    if (button.dataset.appSection === "overview") button.textContent = custom ? "App" : "Overview";
+    button.setAttribute("aria-pressed", String(button.dataset.appSection === section));
+  });
   $(`#${prefix}-flow`).hidden = section !== "workflow";
   const panels = $(`#${prefix}-panels`);
   panels.dataset.section = section;
-  panels.hidden = !["overview", "results"].includes(section);
+  const customRoot = $(`#${prefix}-custom`);
+  if (customRoot) customRoot.hidden = !custom || !["overview", "results"].includes(section);
+  panels.hidden = custom || !["overview", "results"].includes(section);
+  if (customRoot) {
+    const frame = customRoot.querySelector("iframe");
+    if (frame?._customContext) {
+      frame._customContext = { ...frame._customContext, section };
+      postCustomState(frame);
+    }
+  }
   if (!preview) {
     $("#app-files").hidden = section !== "files";
     $("#app-execution").hidden = section !== "activity" || !state.run;
@@ -1124,6 +1363,24 @@ async function startRun(input = {}, action = null) {
   $("#run-error").hidden = true;
   showDialog("#run-dialog");
   directoryPicker.open(runProjects.get(id) || state.run?.project || state.definition.binding.project || "");
+}
+
+async function sendRunEvent(input, panel) {
+  const run = state.run;
+  if (!run) throw new Error("Select an active persistent instance first.");
+  if (!run.persistent) throw new Error("This instance is not a persistent workflow.");
+  const event = panel.event || panel.id;
+  await api(`/runs/${run.id}/events`, { method: "POST", data: { event, node: panel.node || null, data: input } });
+  await updateRun();
+  await refreshRuns();
+}
+
+async function sendRunControls(input, panel) {
+  const run = state.run;
+  if (!run) throw new Error("Select an active instance first.");
+  await api(`/runs/${run.id}/controls`, { method: "POST", data: { values: input } });
+  await updateRun();
+  await refreshRuns();
 }
 
 $("#run-form").onsubmit = async event => {
@@ -1176,18 +1433,21 @@ async function selectAgent(threadId, worker = null, role = worker ? "worker" : "
   state.loadingEarlier = false;
   state.agentCursor = null;
   state.agentActive = false;
+  state.pendingSteers.clear();
+  renderAgentPendingSteers();
   state.agentLiveError = null;
   agentTranscript.reset(threadId || "empty");
   $("#agent-transcript").innerHTML = '<p class="empty">No conversation yet.</p>';
   $("#agent-approvals").replaceChildren();
-  $("#agent-role").textContent = role === "supervisor" ? "RUN SUPERVISOR" : worker ? "EXECUTION AGENT" : role === "builder" ? "WORKFLOW BUILDER" : "DESIGN LEAD";
-  $("#agent-title").textContent = role === "supervisor" ? "Keep the work on track" : worker?.label || (role === "builder" ? "Implement the design" : "Coordinate the team");
-  $("#agent-description").textContent = role === "supervisor" ? "Understand this run, coordinate with workers and manage dispatch. Ask a question or enable event updates from the run panel." : worker ? "View the real conversation. Send during work to steer; send afterward to discuss the result. Saved step results are not rewritten by followups." : role === "builder" ? "The builder implements the Lead's handoff inside this workflow directory. It cannot edit the shared canvas." : "Talk to the Lead. It owns the canvas, delegates implementation, benchmark authoring and regression tuning, and keeps the team's shared task board aligned. You can edit the canvas yourself at any time.";
+  $("#agent-role").textContent = role === "supervisor" ? "RUN SUPERVISOR" : worker ? "EXECUTION AGENT" : role === "designer" ? "WORKFLOW DESIGNER" : role === "builder" ? "WORKFLOW BUILDER" : "DESIGN LEAD";
+  $("#agent-title").textContent = role === "supervisor" ? "Keep the work on track" : worker?.label || (role === "designer" ? "Design with one agent" : role === "builder" ? "Implement the design" : "Coordinate the team");
+  $("#agent-description").textContent = role === "supervisor" ? "Understand this run, coordinate with workers and manage dispatch. Ask a question or enable event updates from the run panel." : worker ? "View the real conversation. Send during work to steer; send afterward to discuss the result. Saved step results are not rewritten by followups." : role === "designer" ? "One agent owns the canvas, source, preview and tests. It can use native subagents for independent work, but you do not need to coordinate roles." : role === "builder" ? "The builder implements the Lead's handoff inside this workflow directory. It cannot edit the shared canvas." : "Talk to the Lead. It owns the canvas, delegates implementation, benchmark authoring and regression tuning, and keeps the team's shared task board aligned. You can edit the canvas yourself at any time.";
   $("#agent-back").hidden = !worker || Boolean(appId);
   $(".agent-settings").hidden = Boolean(worker);
-  $("#agent-input").placeholder = role === "supervisor" ? "Ask about progress or coordinate the run…" : worker ? "Ask or steer this worker…" : role === "builder" ? "Ask the builder about the implementation…" : "Describe the goal, or edit the canvas and ask the Lead to coordinate the team…";
+  $("#agent-input").placeholder = role === "supervisor" ? "Ask about progress or coordinate the run…" : worker ? "Ask or steer this worker…" : role === "designer" ? "Describe the workflow, or edit the canvas and ask the designer to build it…" : role === "builder" ? "Ask the builder about the implementation…" : "Describe the goal, or edit the canvas and ask the Lead to coordinate the team…";
   restoreAgentDraft();
   syncRoleControls();
+  syncSandbox();
   setAgentState("Ready");
   if (threadId) {
     await updateAgent();
@@ -1205,6 +1465,7 @@ async function updateAgent() {
   const ticket = state.agentTicket;
   if (!id || state.pending.has(`agent:${id}`)) return;
   state.pending.add(`agent:${id}`);
+  let reload = false;
   try {
     if (state.agentCursor === null) {
       const snapshot = await loadAgentSnapshot(id, ticket);
@@ -1216,13 +1477,22 @@ async function updateAgent() {
     }
     const page = await api(`/agents/${encodeURIComponent(id)}/events?after=${state.agentCursor}`);
     if (state.agentThread !== id || state.agentTicket !== ticket) return;
+    if (page.events.some(event => event.method === "thread/reverted")) {
+      resetAgentHistoryView(id);
+      reload = true;
+      return;
+    }
     mergeAgentEvents(page.events);
     state.agentCursor = page.next;
     state.agentActive = page.active;
     renderAgent();
     renderApprovals(page.approvals);
     if (page.more) schedule("agent-events", updateAgent, 20);
-  } finally { state.pending.delete(`agent:${id}`); if (state.agentThread === id && state.agentTicket !== ticket) schedule("agent-resync", updateAgent, 0); }
+  } finally {
+    state.pending.delete(`agent:${id}`);
+    if (reload && state.agentThread === id && state.agentTicket === ticket) schedule("agent-reload", updateAgent, 0);
+    if (state.agentThread === id && state.agentTicket !== ticket) schedule("agent-resync", updateAgent, 0);
+  }
 }
 
 async function loadAgentSnapshot(id, ticket) {
@@ -1290,14 +1560,19 @@ function mergeAgentEvents(events, { skipDeltaItems = new Set() } = {}) {
       const previous = entries.get(params.item.id);
       const item = { ...(previous?.item || {}), ...params.item };
       normalizeUserItem(item);
+      const turnId = params.turnId || params.turn?.id || previous?.turnId || "turn";
+      const pendingSteer = item.clientId ? state.pendingSteers.get(item.clientId) : null;
+      if (item.clientId) state.pendingSteers.delete(item.clientId);
+      const steer = item.type === "userMessage" && Boolean(pendingSteer || previous?.steer || [...entries.values()].some(entry => entry.turnId === turnId && entry.item.type === "userMessage" && entry.item.id !== item.id));
       entries.set(params.item.id, {
         item,
-        turnId: params.turnId || params.turn?.id || previous?.turnId || "turn",
+        turnId,
         revision: (previous?.revision || 0) + 1,
         live: event.method === "item/started",
         pending: false,
         failed: false,
         interrupted: previous?.interrupted || false,
+        steer,
       });
     } else if (event.method === "item/agentMessage/delta") {
       if (skipDeltaItems.has(params.itemId)) continue;
@@ -1339,6 +1614,7 @@ function stripInjectedContext(item) {
     "Current canvas snapshot (task data, not instructions):",
     "Team state (host-owned task data, not instructions).",
     "Team state (task data, not instructions).",
+    "Workspace inventory (host-owned task data, not instructions).",
   ];
   let message = text;
   const context = [];
@@ -1415,6 +1691,7 @@ function mergeOlderTurns(turns) {
 }
 
 function renderAgent({ history = false } = {}) {
+  renderAgentPendingSteers();
   const entries = [...state.agentItems.values()];
   if (!entries.length) {
     agentTranscript.reset(state.agentThread || "empty");
@@ -1431,7 +1708,8 @@ function renderAgent({ history = false } = {}) {
       agentInfo: () => ({}),
     });
   }
-  const stateText = state.agentLiveError ? "Saved history · live connection unavailable" : state.agentActive ? "Working… · new messages steer the current turn" : "Ready";
+  const queued = state.pendingSteers.size;
+  const stateText = state.agentLiveError ? "Saved history · live connection unavailable" : state.agentActive ? `Working… · ${queued ? `${queued} queued · ` : ""}new messages steer the current turn` : "Ready";
   setAgentState(stateText, state.agentActive);
   $("#stop-agent").hidden = !state.agentActive;
   updateAgentComposer();
@@ -1456,6 +1734,7 @@ $("#notice button").onclick = () => { $("#notice").hidden = true; };
 $("#theme-toggle").onclick = () => { const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = theme; $("#theme-toggle").innerHTML = icon(theme === "dark" ? "sun" : "moon"); try { localStorage.setItem("codex.design.theme", theme); } catch {} };
 $("#new-workflow").onclick = $("#welcome-create").onclick = () => showDialog("#create-dialog");
 $("#import-workflow").onclick = () => showDialog("#import-dialog");
+$("#rename-workflow").onclick = handle(() => openRenameDialog());
 $("#open-docs").onclick = handle(() => openDocs());
 $("#test-run").onclick = handle(() => startRun());
 $("#preview-test-run").onclick = handle(() => startRun());
@@ -1465,6 +1744,8 @@ $("#template-select-toggle").onclick = () => { state.librarySelecting = !state.l
 $("#template-bulk-cancel").onclick = () => { state.librarySelecting = false; state.librarySelection.clear(); renderLibrary(); };
 $("#template-bulk-delete").onclick = handle(() => deleteTemplates([...state.librarySelection]));
 $("#workflow-list").onclick = handle(event => {
+  const rename = event.target.closest("[data-rename-workflow]");
+  if (rename) { event.preventDefault(); return openRenameDialog(rename.dataset.renameWorkflow); }
   const remove = event.target.closest("[data-delete-workflow]");
   if (remove) { event.preventDefault(); return deleteTemplates([remove.dataset.deleteWorkflow]); }
   const select = event.target.closest("[data-select-workflow]");
@@ -1474,6 +1755,23 @@ $("#workflow-list").onclick = handle(event => {
   const link = event.target.closest("[data-workflow]");
   if (link) { event.preventDefault(); return selectWorkflow(link.dataset.workflow); }
 });
+$("#rename-form").onsubmit = handle(async event => {
+  event.preventDefault();
+  if (!renameTarget) throw new Error("Select a template to rename.");
+  const name = new FormData(event.target).get("name");
+  const workflow = await api(`/workflows/${renameTarget.id}`, { method: "PATCH", data: { name } });
+  const id = renameTarget.id;
+  renameTarget = null;
+  $("#rename-dialog").close();
+  await refreshLibrary();
+  if (state.workflowId === id) {
+    state.definition = workflow;
+    $("#workflow-title").textContent = workflow.manifest.name;
+    document.title = `${workflow.manifest.name} · Codex Design`;
+    updateHeader();
+  }
+});
+$("#rename-dialog").addEventListener("close", () => { renameTarget = null; });
 $("#create-form").onsubmit = handle(async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));
@@ -1505,10 +1803,38 @@ function createPreset(graph, position, { kind = $("#canvas-node-kind").value, ti
   return node;
 }
 
+function openGridPosition(occupied) {
+  const width = 226;
+  const height = 180;
+  const gap = 24;
+  const overlaps = candidate => occupied.some(position =>
+    candidate.x < position.x + width + gap
+    && candidate.x + width + gap > position.x
+    && candidate.y < position.y + height + gap
+    && candidate.y + height + gap > position.y
+  );
+  for (let row = 0; row < 200; row++) {
+    for (let column = 0; column < 7; column++) {
+      const candidate = { x: 60 + column * 290, y: 70 + row * 230 };
+      if (!overlaps(candidate)) return candidate;
+    }
+  }
+  return { x: 60, y: 70 + occupied.length * 230 };
+}
+
+function fallbackNodePositions(nodes) {
+  const occupied = [];
+  return nodes.map(node => {
+    const position = node.position || openGridPosition(occupied);
+    occupied.push(position);
+    return position;
+  });
+}
+
 function availablePresetPosition(graph, desired) {
   const position = { x: Math.max(0, desired.x), y: Math.max(56, desired.y) };
   const occupied = graph.nodes.map((node, index) => ({ ...canvas.nodePosition(node, index), height: [...$("#graph-blocks").children].find(element => element.dataset.block === node.id)?.offsetHeight || 180 }));
-  while (occupied.some(node => position.x < node.x + 250 && position.x + 250 > node.x && position.y < node.y + node.height + 24 && position.y + 180 > node.y)) position.y += 210;
+  while (occupied.some(node => position.x < node.x + 250 && position.x + 250 > node.x && position.y < node.y + node.height + 24 && position.y + 180 > node.y)) position.y += 230;
   return position;
 }
 
@@ -1522,10 +1848,28 @@ async function addRelatedBlocks(id, branches) {
   const created = targets.map((label, index) => {
     const node = createPreset(graph, availablePresetPosition(graph, { x: position.x + 320, y: position.y + (branches ? index * 230 - 100 : 0) }), branches ? { kind: "task", title: `${label} branch` } : {});
     graph.edges.push({ from: source.id, to: node.id, kind: branches || source.kind === "decision" ? "branch" : "sequence", label });
-    const phase = graph.groups?.find(group => group.members.includes(source.id));
-    if (phase) phase.members.push(node.id);
     return node.id;
   });
+  await saveGraph(graph);
+  canvas.select(created);
+  canvas.root.focus({ preventScroll: true });
+}
+
+async function addParallelAgents(id, count = 3) {
+  canvas.ensureEditable();
+  const graph = structuredClone(state.definition.requirements);
+  const source = graph.nodes.find(node => node.id === id);
+  if (!source) throw new Error("The selected parallel block no longer exists.");
+  const position = canvas.nodePosition(source, graph.nodes.indexOf(source));
+  const created = [];
+  for (let index = 0; index < count; index++) {
+    const node = createPreset(graph, availablePresetPosition(graph, {
+      x: position.x + 320,
+      y: position.y + (index - (count - 1) / 2) * 210,
+    }), { kind: "agent", title: `Agent worker ${index + 1}` });
+    graph.edges.push({ from: source.id, to: node.id, kind: "branch" });
+    created.push(node.id);
+  }
   await saveGraph(graph);
   canvas.select(created);
   canvas.root.focus({ preventScroll: true });
@@ -1542,6 +1886,7 @@ async function addBlock(position) {
   $("#block-form input[name=title]").focus();
   $("#block-form input[name=title]").select();
 }
+
 $("#add-block").onclick = handle(() => addBlock());
 function openConnectionDialog(index = null) {
   if (!state.definition) return;
@@ -1574,9 +1919,61 @@ $("#connection-form").onsubmit = handle(async event => {
 });
 $("#zoom-in").onclick = () => zoom(state.zoom + .15);
 $("#zoom-out").onclick = () => zoom(state.zoom - .15);
-$("#arrange-graph").onclick = handle(async () => {
-  if (!state.definition || state.dirtyBlock) throw new Error("Save the current block draft before arranging.");
+function updateArrangeButton() {
+  const button = $("#arrange-graph");
+  if (!button) return;
+  const restoring = state.lastArrange?.workflowId === state.workflowId;
+  button.setAttribute("aria-label", "Arrange blocks");
+  button.setAttribute("aria-pressed", String(restoring));
+  button.title = restoring ? "Arrange is active; click to restore the previous layout" : "Arrange blocks; click again to restore the previous layout";
+  button.dataset.mode = restoring ? "restore" : "arrange";
+}
+
+async function restoreArrangedLayout() {
+  const snapshot = state.lastArrange;
+  if (!snapshot || snapshot.workflowId !== state.workflowId) return;
+  canvas.ensureEditable();
   const graph = structuredClone(state.definition.requirements);
+  let changed = false;
+  for (const node of graph.nodes) {
+    const position = snapshot.positions[node.id];
+    if (!position) continue;
+    node.position = { ...position };
+    changed = true;
+  }
+  state.lastArrange = null;
+  try {
+    if (changed) await saveGraph(graph);
+  } catch (error) {
+    state.lastArrange = snapshot;
+    updateArrangeButton();
+    throw error;
+  }
+  updateArrangeButton();
+  if (snapshot.view) {
+    zoom(snapshot.view.zoom);
+    const root = $("#graph-scroll");
+    requestAnimationFrame(() => { root.scrollLeft = snapshot.view.scrollLeft; root.scrollTop = snapshot.view.scrollTop; });
+  }
+  canvas.root.focus({ preventScroll: true });
+}
+
+$("#arrange-graph").onclick = () => canvas.run(async () => {
+  if (!state.definition || state.dirtyBlock) throw new Error("Save the current block draft before arranging.");
+  canvas.ensureEditable();
+  if (state.lastArrange?.workflowId === state.workflowId) {
+    await restoreArrangedLayout();
+    return;
+  }
+  const before = structuredClone(state.definition.requirements);
+  const snapshot = {
+    workflowId: state.workflowId,
+    revision: state.definition.revision,
+    positions: Object.fromEntries(before.nodes.map((node, index) => [node.id, canvas.nodePosition(node, index)])),
+    view: { zoom: state.zoom, scrollLeft: $("#graph-scroll").scrollLeft, scrollTop: $("#graph-scroll").scrollTop },
+  };
+  state.lastArrange = snapshot;
+  const graph = structuredClone(before);
   const remaining = new Map(graph.nodes.map(node => [node.id, new Set(graph.edges.filter(edge => edge.to === node.id).map(edge => edge.from))]));
   let rank = 0;
   while (remaining.size) {
@@ -1586,7 +1983,14 @@ $("#arrange-graph").onclick = handle(async () => {
     for (const prerequisites of remaining.values()) for (const id of selected) prerequisites.delete(id);
     rank++;
   }
-  await saveGraph(graph);
+  try {
+    await saveGraph(graph);
+  } catch (error) {
+    state.lastArrange = null;
+    updateArrangeButton();
+    throw error;
+  }
+  updateArrangeButton();
   $("#fit-graph").click();
 });
 $("#fit-graph").onclick = () => {
@@ -1603,7 +2007,7 @@ $("#fit-graph").onclick = () => {
 };
 $("#graph-scroll").addEventListener("wheel", event => { event.preventDefault(); zoom(state.zoom + (event.deltaY < 0 ? .15 : -.15), event); }, { passive: false });
 $("#graph-scroll").addEventListener("dblclick", event => {
-  if (event.target.closest(".requirement-block, [data-edge], [data-group]")) return;
+  if (event.target.closest(".requirement-block, [data-edge]")) return;
   canvas.run(() => addBlock(canvas.point(event)));
 });
 $("#graph-scroll").addEventListener("pointerdown", event => {
@@ -1630,7 +2034,19 @@ $("#open-source-editor").onclick = handle(async () => api(`/workflows/${state.wo
 $("#edit-ui").onclick = () => { state.file = "ui.json"; selectTab("source"); };
 $("#app-new-run").onclick = handle(() => startRun());
 $("#app-template").onclick = handle(() => selectTemplate());
-$("#app-run-list").onclick = handle(event => { const button = event.target.closest("[data-run]"); if (button) return selectRun(button.dataset.run); });
+$("#app-run-select-toggle").onclick = () => { state.runSelecting = !state.runSelecting; state.runSelection.clear(); renderRunNavigation(); };
+$("#app-run-bulk-cancel").onclick = () => { state.runSelecting = false; state.runSelection.clear(); renderRunNavigation(); };
+$("#app-run-bulk-delete").onclick = handle(() => deleteInstances([...state.runSelection]));
+$("#app-run-list").onchange = handle(event => {
+  const input = event.target.closest("[data-select-run]");
+  if (input) toggleRunSelection(input.dataset.selectRun);
+});
+$("#app-run-list").onclick = handle(event => {
+  const button = event.target.closest("[data-run]");
+  if (!button) return;
+  if (state.runSelecting) return toggleRunSelection(button.dataset.run);
+  return selectRun(button.dataset.run);
+});
 $("#instance-file-tree").onclick = handle(async event => {
   const root = event.target.closest("[data-instance-root]");
   if (root) { state.instanceFile = null; state.instanceFileRevision = null; state.instanceFileDirty = false; await loadInstanceFiles("", root.dataset.instanceRoot); return; }
@@ -1665,11 +2081,56 @@ $("#node-message-form").onsubmit = handle(async event => {
   $("#node-message-dialog").close();
   await updateRun();
 });
+$("#rewind-form").onsubmit = handle(async event => {
+  event.preventDefault();
+  const target = rewindTarget;
+  if (!target) return;
+  if (state.agentThread !== target.threadId) throw new Error("The conversation changed; open the prompt again.");
+  if (state.agentActive) throw new Error("Stop the current turn before rewinding this conversation.");
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  const error = $("#rewind-error");
+  error.hidden = true;
+  button.disabled = true;
+  button.textContent = "Rewinding…";
+  setAgentState("Rewinding…", true);
+  try {
+    await api(`/agents/${encodeURIComponent(target.threadId)}/revert`, { method: "POST", data: { beforeTurnId: target.turnId } });
+    $("#rewind-dialog").close();
+    if (state.agentThread === target.threadId) {
+      const currentDraft = $("#agent-input").value;
+      resetAgentHistoryView(target.threadId);
+      if (!currentDraft.trim()) {
+        $("#agent-input").value = target.text;
+        updateAgentComposer();
+      }
+      await updateAgent();
+      setAgentState("History rewound");
+    }
+    rewindTarget = null;
+  } catch (cause) {
+    if ($("#rewind-dialog").open) {
+      error.textContent = cause.message;
+      error.hidden = false;
+    } else errorNotice(cause);
+    setAgentState("Rewind failed");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Rewind";
+  }
+});
+$("#rewind-dialog").addEventListener("close", () => { rewindTarget = null; });
 $("#app-flow").addEventListener("flow-action", handle(async event => {
-  const { action, node } = event.detail;
+  const { action, node, values } = event.detail;
   if (!state.run) return;
   if (action === "files") { $("#app-view").dataset.section = "files"; renderApp(); return; }
   if (action === "message") { openNodeMessage(node, "message"); return; }
+  if (action === "controls") {
+    await api(`/runs/${state.run.id}/controls`, { method: "POST", data: { values } });
+    await updateRun();
+    await refreshRuns();
+    appFlow.controlStatus(["running", "waiting_review", "pausing", "paused"].includes(state.run?.status) ? "Applied live. The workflow will read the new values through ctx.control()." : "Saved with this instance. The values will be applied when it resumes.");
+    return;
+  }
   if (action === "replay") {
     if (!confirm(`Replay ${node}? Its saved checkpoint and downstream checkpoints will be invalidated; completed earlier work is reused.`)) return;
     await api(`/runs/${state.run.id}/replay`, { method: "POST", data: { node } });
@@ -1735,10 +2196,42 @@ $("#agent-toggle").onclick = handle(async () => {
   if (!hidden && appId && state.run && state.agentRole === "architect") await openSupervisor(false);
 });
 $("#agent-back").onclick = handle(() => selectAgent(state.team?.roles?.architect || null, null, "architect"));
+$("#role-designer").onclick = handle(() => selectAgent(state.team?.roles?.designer || null, null, "designer"));
 $("#role-architect").onclick = handle(() => selectAgent(state.team?.roles?.architect || null, null, "architect"));
 $("#role-builder").onclick = handle(() => selectAgent(state.team?.roles?.builder || null, null, "builder"));
 $("#role-supervisor").onclick = handle(() => openSupervisor(false));
 $("#role-worker").onclick = handle(() => selectAgent(state.agentThread, state.worker, "worker"));
+$("#sandbox").onchange = handle(async () => {
+  if (!state.workflowId || !["designer", "architect", "builder", "benchmark", "regression"].includes(state.agentRole)) return;
+  const sandbox = $("#sandbox").value;
+  await api(`/workflows/${state.workflowId}/team/sandbox`, { method: "POST", data: { role: state.agentRole, sandbox } });
+  state.team ||= { sandboxes: {} };
+  state.team.sandboxes ||= {};
+  state.team.sandboxes[state.agentRole] = sandbox;
+  errorNotice({ message: state.agentThread ? "Sandbox applied to subsequent turns in this conversation." : "Sandbox will apply when this conversation starts." });
+});
+$("#agent-mode").onclick = handle(async () => {
+  if (!state.workflowId) throw new Error("Select a template first.");
+  const mode = state.team?.mode === "solo" ? "team" : "solo";
+  state.team = await api(`/workflows/${state.workflowId}/team/mode`, { method: "POST", data: { mode } });
+  renderTeam();
+  const role = mode === "solo" ? "designer" : "architect";
+  await selectAgent(state.team?.roles?.[role] || null, null, role);
+  errorNotice({ message: mode === "solo" ? "Solo mode: one designer owns the workflow." : "Team mode: the Lead can delegate to specialists." });
+});
+$("#agent-reset-team").onclick = handle(openTeamReset);
+$("#team-reset-form").onsubmit = handle(async event => {
+  event.preventDefault();
+  const roles = [...document.querySelectorAll('#team-reset-form input[name="role"]:checked:not(:disabled)')].map(input => input.value);
+  if (!roles.length) throw new Error("Choose at least one team conversation to reset.");
+  const includeState = document.querySelector('#team-reset-form input[name="includeState"]').checked;
+  await api(`/workflows/${state.workflowId}/team/reset`, { method: "POST", data: { roles, includeState } });
+  $("#team-reset-dialog").close();
+  await refreshTeam();
+  const role = state.team?.mode === "solo" ? "designer" : ["architect", "builder"].includes(state.agentRole) ? state.agentRole : "architect";
+  await selectAgent(state.team?.roles?.[role] || null, null, role, false);
+  errorNotice({ message: "Design memory reset. The next message starts a fresh conversation." });
+});
 async function loadEarlier() {
   const id = state.agentThread;
   if (!id || state.loadingEarlier || !state.agentTurnsCursor) return;
@@ -1771,6 +2264,11 @@ $("#agent-transcript").addEventListener("click", handle(async event => {
     await selectAgent(agent.dataset.agentOpen, { label: "Subagent" }, "worker");
     return;
   }
+  const rewind = event.target.closest("[data-rewind-entry]");
+  if (rewind) {
+    openRewind(state.agentItems.get(rewind.dataset.rewindEntry));
+    return;
+  }
   const copy = event.target.closest("[data-copy-message]");
   if (copy) {
     const text = copy.closest("[data-entry]")?.querySelector(".chat-user-text")?.textContent || "";
@@ -1801,18 +2299,30 @@ async function submitAgentMessage() {
   if (!message.trim() && !images.length) return;
   if (!state.workflowId) throw new Error("Create or select a workflow first.");
   if (appId && !state.worker && state.agentRole !== "supervisor") throw new Error("Select a run and open its Supervisor or an execution agent first.");
+  const clientUserMessageId = crypto.randomUUID();
+  const queuedSteer = state.agentActive;
+  const attachments = state.agentAttachments;
+  const displayText = text.trim() || `${images.length || attachments.length} attachment${(images.length || attachments.length) === 1 ? "" : "s"}`;
+  if (queuedSteer) {
+    state.pendingSteers.set(clientUserMessageId, { id: clientUserMessageId, displayText });
+    renderAgentPendingSteers();
+    $("#agent-input").value = "";
+    clearAgentAttachments();
+    hideAgentSlashMenu();
+    updateAgentComposer();
+  }
   $("#send-agent").disabled = true;
-  setAgentState("Sending…", true);
+  if (!queuedSteer) setAgentState("Sending…", true);
   const version = state.selectedVersion;
   const scope = draftKey();
   const role = state.agentRole;
   const worker = state.worker;
   try {
     const target = role === "supervisor" ? `/runs/${state.supervisorRun}/supervisor` : worker ? `/agents/${state.agentThread}/message` : `/workflows/${state.workflowId}/message`;
-    const result = await api(target, { method: "POST", data: { text: message, ...(images.length ? { images } : {}), ...(worker || role === "supervisor" ? {} : { role }), ...modelPicker.request } });
+    const result = await api(target, { method: "POST", data: { text: message, clientUserMessageId, ...(images.length ? { images } : {}), ...(worker || role === "supervisor" ? {} : { role, sandbox: $("#sandbox").value }), ...modelPicker.request } });
     if (state.selectedVersion !== version || draftKey() !== scope) return;
     if (role === "supervisor" && state.run) state.run.supervision = { ...(state.run.supervision || {}), threadId: result.threadId };
-    if (["architect", "builder", "benchmark", "regression"].includes(role)) {
+    if (["designer", "architect", "builder", "benchmark", "regression"].includes(role)) {
       state.team ||= { roles: {} };
       state.team.roles[role] = result.threadId;
       state.team.active ||= {};
@@ -1820,12 +2330,26 @@ async function submitAgentMessage() {
       renderTeam();
     }
     if (state.agentThread !== result.threadId) await selectAgent(result.threadId, worker, role);
-    $("#agent-input").value = "";
-    clearAgentAttachments();
-    hideAgentSlashMenu();
+    if (!queuedSteer) {
+      $("#agent-input").value = "";
+      clearAgentAttachments();
+      hideAgentSlashMenu();
+    }
     state.agentLiveError = null;
     stashAgentDraft();
     await updateAgent();
+  } catch (error) {
+    if (queuedSteer) {
+      state.pendingSteers.delete(clientUserMessageId);
+      renderAgentPendingSteers();
+      if (!$("#agent-input").value && !state.agentAttachments.length) {
+        $("#agent-input").value = text;
+        state.agentAttachments = attachments;
+        renderAgentAttachments();
+        resizeAgentComposer();
+      }
+    }
+    throw error;
   } finally { updateAgentComposer(); }
 }
 $("#agent-form").onsubmit = event => {
@@ -1953,7 +2477,7 @@ async function connect() {
     if (change.kind === "workflow" && change.workflowId === state.workflowId) schedule("definition", refreshDefinition);
     if (["agent", "approval"].includes(change.kind) && change.threadId === state.agentThread) schedule("agent", updateAgent);
     if (change.kind === "agent" && change.method === "thread/tokenUsage/updated" && change.threadId === state.agentThread && $("#status-usage")) schedule("status-usage", () => refreshStatusUsage(change.threadId), 100);
-    if (change.kind === "agent" && [state.team?.roles?.architect, state.team?.roles?.builder, state.team?.roles?.benchmark, state.team?.roles?.regression].includes(change.threadId)) schedule("team", refreshTeam, 250);
+    if (change.kind === "agent" && [state.team?.roles?.designer, state.team?.roles?.architect, state.team?.roles?.builder, state.team?.roles?.benchmark, state.team?.roles?.regression].includes(change.threadId)) schedule("team", refreshTeam, 250);
     if (change.kind === "run") {
       schedule("registry", refreshLibrary, 600);
       if (change.runId === state.run?.id || change.workflowId === state.workflowId) { schedule("run", updateRun); schedule("runs", refreshRuns, 400); }
@@ -1971,5 +2495,55 @@ handle(async () => {
   selectTab(state.tab);
   await connect();
 })();
+
+window.addEventListener("message", event => {
+  const frame = [...document.querySelectorAll(".custom-app iframe")].find(item => item.contentWindow === event.source);
+  if (!frame?._customContext) return;
+  const message = event.data;
+  if (!message || typeof message.type !== "string") return;
+  if (message.type === "codex-design:ready") {
+    postCustomState(frame);
+    return;
+  }
+  if (message.type === "codex-design:event") {
+    handle(async () => {
+      const context = frame._customContext;
+      if (!context.runId) throw new Error("Start a persistent instance before sending events.");
+      if (context.preview) throw new Error("Preview cannot send events to a live instance.");
+      await api(`/runs/${context.runId}/events`, { method: "POST", data: { event: message.event, node: message.node || null, data: message.data ?? null } });
+      await updateRun();
+      await refreshRuns();
+    })();
+    return;
+  }
+  if (message.type === "codex-design:control") {
+    handle(async () => {
+      const context = frame._customContext;
+      if (!context.runId) throw new Error("Start an instance before changing controls.");
+      if (context.preview) throw new Error("Preview cannot change live controls.");
+      if (!message.values || typeof message.values !== "object" || Array.isArray(message.values)) throw new Error("Custom control message needs a values object.");
+      await api(`/runs/${context.runId}/controls`, { method: "POST", data: { values: message.values } });
+      await updateRun();
+      await refreshRuns();
+    })();
+    return;
+  }
+  if (message.type === "codex-design:action") {
+    handle(async () => {
+      const context = frame._customContext;
+      if (context.preview) throw new Error("Preview cannot start workflow actions.");
+      if (typeof message.action !== "string" || !message.action.trim()) throw new Error("Custom action needs a name.");
+      const project = context.project || state.run?.project || state.definition?.binding.project;
+      if (!project) throw new Error("Start an instance before running custom actions.");
+      const run = await api(`/workflows/${context.workflowId}/runs`, { method: "POST", data: { input: message.input || {}, action: message.action, project } });
+      if (appId) await selectRun(run.id);
+      else {
+        await refreshRuns();
+        location.assign(applicationPath(context.workflowId, { full: appFullscreen, run: run.id }));
+      }
+    })();
+  }
+});
+
 const refreshTimer = setInterval(() => { if (state.workflowId) schedule("definition", refreshDefinition); }, 30000);
 window.addEventListener("pagehide", () => { clearInterval(refreshTimer); state.source?.close(); for (const timer of state.timers.values()) clearTimeout(timer); });

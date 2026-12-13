@@ -313,6 +313,53 @@ test('Chat retires the Blueprint interface while keeping ordinary task memory', 
   expect(errors).toEqual([]);
 });
 
+test('Activity inspector scopes, filters, expands and coalesces live session events', async ({ page }, testInfo) => {
+  const errors = await setup(page);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => {
+    mockSocket.emit('turn/started', { threadId: 'a', turn: { id: 'live', status: 'inProgress', items: [] } });
+    mockSocket.emit('item/started', { threadId: 'a', turnId: 'live', item: { id: 'cmd-1', type: 'commandExecution', command: 'npm test', status: 'inProgress' } });
+    mockSocket.emit('item/completed', { threadId: 'a', turnId: 'live', item: { id: 'cmd-1', type: 'commandExecution', command: 'npm test', status: 'completed', exitCode: 0 } });
+    mockSocket.emit('error', { threadId: 'a', turnId: 'live', error: { message: 'Build failed: missing symbol' } });
+    for (let index = 0; index < 6; index += 1) mockSocket.emit('item/agentMessage/delta', { threadId: 'a', turnId: 'live', itemId: 'msg-1', delta: `chunk ${index}` });
+    mockSocket.emit('error', { threadId: 'b', turnId: 'other', error: { message: 'Other session failure' } });
+  });
+  await page.locator('#diff-toggle').click();
+  await page.locator('[data-inspector-tab="activity"]').click();
+  await expect(page.locator('.activity-inspector')).toBeVisible();
+  await expect(page.locator('#inspector-title')).toHaveText('Activity');
+  await expect(page.locator('#inspector-eyebrow')).toHaveText('SESSION');
+  await expect(page.locator('.activity-event')).toHaveCount(5);
+  for (const title of ['Turn started', 'Command · npm test started', 'Command · npm test completed', 'Error', 'Assistant response updated']) {
+    await expect(page.locator('.activity-event').filter({ hasText: title })).toHaveCount(1);
+  }
+  await expect(page.locator('.activity-event').filter({ hasText: 'Assistant response updated' }).locator('.activity-count')).toHaveText('×6');
+  await expect(page.getByText('Other session failure')).toHaveCount(0);
+
+  await page.locator('[data-activity-filter="errors"]').click();
+  await expect(page.locator('.activity-event')).toHaveCount(1);
+  const errorEvent = page.locator('.activity-event').filter({ hasText: 'Build failed: missing symbol' });
+  await expect(errorEvent).toBeVisible();
+  await errorEvent.locator('summary').click();
+  await expect(errorEvent.locator('.activity-payload')).toContainText('Build failed: missing symbol');
+  await page.evaluate(() => mockSocket.emit('turn/completed', { threadId: 'a', turn: { id: 'live', status: 'completed', items: [] } }));
+  await expect(page.locator('.activity-event[open]')).toHaveCount(1);
+  await errorEvent.getByRole('button', { name: 'Copy JSON' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('"method": "error"');
+
+  await page.locator('[data-activity-scope="all"]').click();
+  await page.locator('[data-activity-filter="all"]').click();
+  await expect(page.locator('.activity-event-copy small').filter({ hasText: 'Other session failure' })).toBeVisible();
+  await page.locator('.activity-search input').fill('other session');
+  await expect(page.locator('.activity-event')).toHaveCount(1);
+  await expect(page.locator('.activity-event-copy small').filter({ hasText: 'Other session failure' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('activity-inspector.png') });
+  await page.locator('[data-activity-clear]').click();
+  await expect(page.locator('.activity-event')).toHaveCount(0);
+  await expect(page.locator('.activity-empty')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('Codex Design conversations do not enter Chat projects or allocate unopened transcripts', async ({ page }) => {
   const errors = await setup(page);
   await page.evaluate(async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Store, atomicJson } from "../src/store.mjs";
-import { CodexClient } from "../src/codex.mjs";
+import { CodexClient, approvalForSandbox, sandboxPolicy } from "../src/codex.mjs";
 
 function fixture(context) {
   const root = mkdtempSync(join(tmpdir(), "codex-design-models-"));
@@ -15,6 +15,57 @@ function fixture(context) {
   client.connect = async () => {};
   return { root, store, client };
 }
+
+test("sandbox modes use the app-server policy shape for existing conversations", () => {
+  assert.deepEqual(sandboxPolicy("read-only"), { type: "readOnly" });
+  assert.deepEqual(sandboxPolicy("workspace-write"), { type: "workspaceWrite" });
+  assert.deepEqual(sandboxPolicy("danger-full-access"), { type: "dangerFullAccess" });
+  assert.equal(sandboxPolicy(""), undefined);
+  assert.equal(approvalForSandbox("read-only"), "on-request");
+  assert.equal(approvalForSandbox("workspace-write"), "on-request");
+  assert.equal(approvalForSandbox("danger-full-access"), "never");
+  assert.throws(() => sandboxPolicy("unknown"), /Unknown sandbox mode/);
+});
+
+test("full access workers disable approvals on new threads and resumed turns", async context => {
+  const { root, client } = fixture(context);
+  const calls = [];
+  client.request = async (method, params) => {
+    calls.push({ method, params });
+    if (method === "thread/start") return { thread: { id: "thread-full" }, model: "fixture-model", reasoningEffort: "high" };
+    return { turn: { id: "turn-full" } };
+  };
+  const threadId = await client.newThread("demo", { cwd: root, sandbox: "danger-full-access" });
+  await client.message(threadId, "work outside the workspace", { sandbox: "danger-full-access" });
+  assert.deepEqual(calls.map(call => call.method), ["thread/start", "turn/start"]);
+  assert.equal(calls[0].params.sandbox, "danger-full-access");
+  assert.equal(calls[0].params.approvalPolicy, "never");
+  assert.deepEqual(calls[1].params.sandboxPolicy, { type: "dangerFullAccess" });
+  assert.equal(calls[1].params.approvalPolicy, "never");
+});
+
+test("host context is sent as additional context rather than user message text", async context => {
+  const { client } = fixture(context);
+  client.loaded.add("thread-context");
+  client.known.set("thread-context", { workflowId: "demo", role: "architect" });
+  const calls = [];
+  client.request = async (method, params) => {
+    calls.push({ method, params });
+    return { turn: { id: "turn-context" } };
+  };
+  const additionalContext = {
+    "workspace.inventory": { value: "inventory", kind: "untrusted", name: "workspace_inventory" },
+  };
+  await client.message("thread-context", "hello", { additionalContext });
+  assert.deepEqual(calls, [{
+    method: "turn/start",
+    params: {
+      threadId: "thread-context",
+      input: [{ type: "text", text: "hello", text_elements: [] }],
+      additionalContext,
+    },
+  }]);
+});
 
 test("effective model settings use the correct directory, expose custom defaults and omit unrelated configuration", async context => {
   const { root, store, client } = fixture(context);

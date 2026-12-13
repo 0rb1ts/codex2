@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | `codex2` | CLI/TUI with the fork's task graph, preferences and agent features | `~/.codex2` |
 | `codex2-web` / `codex-web` | Browser UI for sessions, subagents, MCP, settings and approvals | shares the Codex2 app-server |
-| `codex-design` | Workflow workbench: shared canvas, design team, source IDE and runnable app instances | `~/.codex2/design` |
+| `codex-design` | Workflow workbench: shared canvas, one designer or optional team, source IDE, runnable and persistent event-driven instances | `~/.codex2/design` |
 
 Cargo itself is used normally. Only Codex state is isolated: this fork must not
 write to or share sessions with the official `~/.codex` home.

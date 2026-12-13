@@ -35,7 +35,7 @@ updated by ctx.publish. Preview uses ui.preview; live app uses saved run data.
 | cards | JSON array of candidate/verification entries; optional titleKey, statusKey, detailKey and columns |
 | metrics | Object of label/value entries |
 | logs | Bounded recent run activity; detailed records are available separately |
-| form | fields with name, label, type (text/textarea/number/checkbox), value? |
+| form | fields with name, label, type (text/textarea/number/checkbox), value?; optional action or event mode |
 
 `cards` is useful for analysis workflows that produce candidates or verification
 records. The source is an array; each entry is rendered as a compact card with a
@@ -46,6 +46,17 @@ without generating arbitrary HTML.
 A form's optional action selects a workflow.actions handler. Otherwise it invokes
 run. Submit is disabled in preview; importing/previewing must not produce side
 effects. Submitting a live form first opens the execution-directory picker.
+Set `"mode": "event"` on a form to send its fields to the selected active
+persistent instance instead. `event` names the trigger (default: panel id) and
+`node` optionally names its graph input interface. Multiple event forms can
+target different interfaces; they do not open the directory picker or create a
+new instance. The button is disabled until a persistent instance is active.
+Set `"mode": "control"` to apply fields as live runtime controls to the selected
+active instance. Use number fields for parallelism and budget limits; the same
+values are available to workflow code through `ctx.control()`.
+Declared graph nodes can also carry a `controls` array; the node inspector then
+renders its own live form, including range sliders and select menus, so the user
+can tune the value at the exact stage shown in the graph.
 The user may type an absolute path, browse from /, navigate up, click a folder,
 or use arrow keys and Enter. A partial component filters sibling names (for
 example /t); only a trailing slash enters it (/t/). Matching prefixes are bold.
@@ -66,6 +77,66 @@ sending. A slash menu provides the same host actions as the visible controls
 (status, model/effort, compact, canvas/source/preview navigation and test-run
 actions). Tool calls, intermediate text and agent output keep the existing
 transcript styling; the composer does not render arbitrary HTML.
+
+## Custom application mode
+
+When the fixed component set is too restrictive, a workflow can ship its own
+frontend. Create the HTML entry first, then switch `ui.json`:
+
+```json
+{
+  "mode": "custom",
+  "custom": { "entry": "ui/index.html" },
+  "panels": []
+}
+```
+
+Local stylesheet links and classic script `src` references are inlined from the
+workflow source bundle. Put `ui/index.html`, `ui/styles.css` and `ui/app.js`
+beside the other workflow files. The entry must exist before `ui.json` switches
+to custom mode; an invalid switch is rejected atomically. Module imports and
+remote scripts are not bundled, so keep the custom app self-contained.
+
+The custom document runs in a sandboxed iframe on a separate random loopback URL.
+It has no workbench token or parent DOM access, while its own origin can use
+storage, native forms, popups, downloads, workers, network requests and remote
+assets. Inside the normal workbench, the iframe sandbox blocks top-level
+navigation so the app stays inside its application window. Full screen opens the
+app in a separate tab without the iframe sandbox. It may render arbitrary
+HTML/CSS/JS, dropdowns, subpages, charts and its own layout.
+
+The host sends state after load and whenever the run changes:
+
+```js
+addEventListener("message", event => {
+  if (event.data?.type !== "codex-design:state") return;
+  const { outputs, run, preview, project, fullscreen } = event.data;
+  render(outputs, run, { preview, project, fullscreen });
+});
+parent.postMessage({ type: "codex-design:ready" }, "*");
+```
+
+The iframe can send user actions back through the same bridge:
+
+```js
+parent.postMessage({ type: "codex-design:event", event: "news", node: "input/news", data: { headline } }, "*");
+parent.postMessage({ type: "codex-design:action", action: "refresh", input: { force: true } }, "*");
+```
+
+`codex-design:event` queues typed input for the selected active persistent
+instance. `codex-design:action` starts a new pinned instance from the current
+template using the current execution directory and invokes `workflow.actions`.
+`codex-design:control` sends `{ values: { ... } }` to the active instance and
+updates `ctx.control()` values without restarting it.
+Preview mode rejects both mutations. The host keeps the instance rail, pause/stop
+controls, activity inspection and file browser around the custom application.
+
+Open `/apps/ID/full` to mount the application without the library, design header,
+instance rail, tabs, toolbar or agent panel. Add `?run=RUN` to pin a saved
+instance; without it the app shows the template preview. The normal application
+toolbar exposes the same URL as **Full screen**. In this route the custom UI
+receives `fullscreen: true` in `codex-design:state`, while host review cards and
+run errors remain available when present.
 
 ## Workflow graph
 
@@ -118,7 +189,9 @@ file. Text fields keep their native shortcuts.
 ## Instance files
 
 The standalone app owns the instance rail. It lists only instances of the
-current template and exposes New, Pause/Continue, Stop, Rerun and Delete. The
+current template and exposes New, Pause/Continue, Stop, Rerun and Delete. Select
+turns the rail into multi-select mode; only settled instances can be selected,
+and the selected set can be removed in one confirmed batch. The
 main area keeps Overview, Workflow, Files, Results and Activity for the selected
 instance. Files can browse the execution project or the pinned run directory;
 text files up to 2 MiB open in a highlighted editor with revision checks. Run
@@ -158,21 +231,29 @@ Choose a type beside Add block, double-click empty canvas to place it, or press 
 while the canvas has focus. Notes capture reasoning and open questions; decisions,
 agents, input/output blocks and loops describe the intended roles. Add next makes
 a connected successor without reopening the relationship picker. A decision's
-Yes / No branches action creates two labelled branches. These presets describe
-intent; they never start agents or execute code.
+Yes / No branches action creates two labelled branches. A parallel block's
+Add 3 agent workers action sketches three branch-connected agent nodes. These
+presets describe intent; they never start agents or execute code. Runtime
+parallelism still comes from `ctx.parallel(...)` plus `ctx.agent(...)` in the
+workflow source.
 
 Nodes optionally store `inputs`, `outputs` and `constraints` as text (up to 4000
 characters each). They appear under Inputs, outputs & constraints in the
 inspector and as small badges on the canvas. Changes to this intent mark linked
 implementations as needing review, just like purpose or acceptance changes.
 
-Select several blocks and press Ctrl/Cmd+G, or click Group, to create a named
-phase. The optional `groups` array contains `{id,title,members:[nodeId,...]}`.
-Members must exist and belong to at most one phase. Frames automatically enclose
-their members; drag a frame header to move them together. Rename and Ungroup are
-available on each header. Grouping, dragging, duplication, cut/paste and deletion
-participate in canvas undo/redo. Portable exports retain phases and intent.
-Phases are organizational frames, not executable steps or scheduler groups.
+`parallel` and `merge` are design-intent blocks, not runtime operators. A
+parallel block stores `workers` and `queueCapacity`; a merge block stores
+`batchSize`, `flushAfterMs` and `workers`. These fields tell the design team
+what flow control the implementation should provide: bounded concurrency,
+backpressure, batching and a timeout flush. The workflow source remains free to
+implement them with `ctx.parallel`, queues, semaphores or another mechanism.
+The canvas never executes these blocks.
+
+The canvas does not provide phase frames or range containers. Older designs that
+still contain `kind: "phase"` nodes or a `groups` array are cleaned up when the
+design is opened: phase nodes and their connections are removed, and the stale
+`groups` data is dropped. Ordinary blocks are preserved.
 
 Relationships optionally store `kind`: `sequence`, `data`, `branch`, `dependency`
 or `feedback`. The connection editor exposes the kind and label; labels describe

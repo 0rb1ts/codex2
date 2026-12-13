@@ -1,27 +1,34 @@
-# Design team — v0.5
+# Design conversations — v0.6
 
-The design workspace is a shared canvas plus one coordinated team. The user talks
-to the **Lead / Architect** by default; the Lead owns priorities, the canvas,
-delegation and final acceptance. **Builder**, **Benchmark** and **Regression** are
-internal specialists. The team is not a workflow runtime supervisor. A Supervisor
-belongs to a running application, not to the design editor.
+The design workspace is a shared canvas plus one or more design conversations.
+New designs start in **solo mode**: one **Designer** owns the whole loop from
+requirements to implementation, preview and tests. Team mode is optional for
+large designs; it adds a **Lead / Architect** and internal **Builder**,
+**Benchmark** and **Regression** specialists. Neither mode is a workflow runtime
+supervisor. A Supervisor belongs to a running application, not to the design
+editor.
 
 ## Roles
 
 | Role | Owns | Can edit | Cannot do |
 | --- | --- | --- | --- |
 | User | Intent, canvas, acceptance | Canvas, source drafts, app instance controls | Claim model output is verified |
+| Designer (solo) | The complete design loop | Canvas tools, `flow.json`, source files, UI, `design_check`, `design_run`, `design_regression_run` | Edit host files or the workbench |
 | Lead / Architect | Priorities, canvas, delegation, final acceptance | `requirements.json` through canvas tools, `flow.json`, source files, `design_run`, team decisions | Edit host files or silently do another role's work |
 | Builder | Scoped implementation handoff | `workflow.ts`, `workflow.mjs`, `ui.json`, `flow.json`, helper source | Edit the shared canvas, `benchmarks/`, `tuning/`, `design.json`, `binding.json`, `sdk.mjs`, `interfaces/` |
 | Benchmark | Benchmark authoring | `benchmarks/**` | Edit source, UI, canvas, team state, or run workflows |
 | Regression | Regression execution and tuning evidence | `benchmarks/results/**`, `tuning/**` | Edit source, UI, benchmark definitions, canvas, team state, or approve human gates |
 
-All roles are saved native conversations in `binding.json` (`architect`,
-`builder`, `benchmark`, `regression`). A legacy `designer` binding is retained
-as read-only history and a new architect thread is created with the canvas tools
-on first use. The workbench never copies official Codex history.
+All roles are saved native conversations in `binding.json` (`designer`,
+`architect`, `builder`, `benchmark`, `regression`). `binding.mode` is `solo` or
+`team`; an older binding with a specialist thread and no mode is treated as
+team, otherwise it is solo. Switching mode keeps both conversations, so you can
+return to the canvas with either one. The workbench never copies official Codex
+history.
 
-The user does not need to coordinate specialists one by one. The Lead receives
+In solo mode the Designer receives the request and can use native subagents for
+independent, file-disjoint work; it should not create a fixed role team. In team
+mode the user does not need to coordinate specialists one by one. The Lead receives
 the user request, reads the shared team state, decides whether a small direct
 edit is enough, and delegates only the parts that need a specialist. Specialist
 conversations remain inspectable for debugging, but the normal input is the Lead.
@@ -54,6 +61,12 @@ nodes/edges and ignores node positions, so dragging alone does not inject
 anything. If more than 40 semantic items changed, the host sends one fresh full
 snapshot that explicitly supersedes earlier snapshots. The architect can call:
 
+The canvas is a design contract shared with the user, not the execution plan.
+`parallel` and `merge` blocks describe intended concurrency, backpressure,
+batching and timeout behavior. The builder implements those requirements in
+workflow code and may choose a different topology; record meaningful deviations
+with the user instead of treating canvas nodes as a scheduler.
+
 ```json
 {"tool":"canvas_read","arguments":{}}
 {"tool":"canvas_apply","arguments":{"operations":[
@@ -63,14 +76,26 @@ snapshot that explicitly supersedes earlier snapshots. The architect can call:
 ]}}
 ```
 
-Operations are `add`, `update`, `delete`, `move`, `connect`, `disconnect`,
-`group` and `ungroup`. A batch is atomic and validated by the same store as a
-manual canvas save. The tool cannot write `requirements.json` directly. The
-builder is rejected if it calls a canvas tool.
+Operations are `add`, `update`, `delete`, `move`, `connect` and `disconnect`.
+A batch is atomic and validated by the same store as a manual canvas save. The
+tool cannot write `requirements.json` directly. The builder is rejected if it
+calls a canvas tool.
 
 `flow_apply` edits the implementation diagram (`flow.json`) with `add`,
 `update`, `delete`, `connect`, `disconnect` or `replace`. It describes intended
-structure; it does not schedule work.
+structure; it does not schedule work. A node can declare live parameters through
+`fields.controls`; for example, a parallel node can expose its worker count:
+
+```json
+{"tool":"flow_apply","arguments":{"operations":[
+  {"op":"update","id":"summaries","fields":{"controls":[
+    {"key":"summaryParallelism","label":"Parallel workers","type":"range","min":1,"max":16,"step":1,"value":4}
+  ]}}
+]}}
+```
+
+The builder should read those keys with `ctx.control()` and avoid adding a
+control the workflow never consumes. Use key prefixes for node-specific values.
 
 ## Delegation
 
@@ -154,10 +179,11 @@ that a preview executed code. The fixed application shell owns layout, colors,
 typography, navigation, approvals and errors; the Builder only composes the
 published components and data sources.
 
-The workbench shows the Lead as the normal conversation and the specialists as
-inspectable team activity. A delegation updates the specialist transcript, the
-team-state board and the canvas/source through normal SSE invalidations.
-Switching roles preserves each draft independently.
+In solo mode the workbench shows the Designer as the normal conversation. In
+team mode it shows the Lead, with specialists as inspectable team activity. A
+delegation updates the specialist transcript, the team-state board and the
+canvas/source through normal SSE invalidations. Switching modes or roles
+preserves each draft independently.
 
 ## Composer
 
@@ -189,9 +215,12 @@ The team conversation uses the same composer conventions as Codex web:
   token usage. Usage is restored from the local workbench record after reload;
   unknown fields display as unavailable. `/model [id]` and `/effort [level]`
   set the next request directly; without an argument they open the picker.
-  `/compact` asks the backend to compact the current role thread. `/canvas`,
-  `/files`, `/preview`, `/run`, `/open`, `/export`, `/stop`, `/pwd`, `/help` and
-  `/clear` mirror their visible workbench actions.
+  `/compact` asks the backend to compact the current role thread. `/rewind`
+  removes the last completed prompt and every later turn from that role
+  conversation, then returns the prompt to the composer; workflow files, canvas
+  edits, run records and team state are unchanged. `/canvas`, `/files`,
+  `/preview`, `/run`, `/open`, `/export`, `/stop`, `/pwd`, `/help` and `/clear`
+  mirror their visible workbench actions.
 - A message beginning with `//` escapes the slash and is sent literally as `/`.
 - The header maximize button gives the conversation the full workspace; it
   hides the canvas and editor without changing drafts or transcripts. Closing

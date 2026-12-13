@@ -82,6 +82,11 @@ const state = {
   approval: null,
   approvals: [],
   activity: [],
+  activitySeq: 0,
+  activityFilter: "all",
+  activityScope: "session",
+  activityQuery: "",
+  activityExpanded: new Set(),
   search: "",
   collapsedProjects: readCollapsedProjects(),
   hiddenProjects: readHiddenProjects(),
@@ -230,6 +235,26 @@ function activityPhase(item) {
     commandExecution: "command", fileChange: "files", mcpToolCall: "tools",
     dynamicToolCall: "tools", collabAgentToolCall: "agents", contextCompaction: "compacting",
     webSearch: "searching", imageGeneration: "images", sleep: "waiting" })[item?.type] || "working";
+}
+
+function pushActivity(method, params) {
+  const at = Date.now();
+  const streamKey = method.includes("delta")
+    ? [method, params?.threadId || params?.thread?.id || "", params?.turnId || params?.turn?.id || "", params?.itemId || params?.item?.id || ""].join("|")
+    : "";
+  if (streamKey) {
+    const index = state.activity.findIndex(event => event.streamKey === streamKey && at - event.at < 5_000);
+    if (index >= 0) {
+      const [event] = state.activity.splice(index, 1);
+      event.at = at;
+      event.params = params;
+      event.count = (event.count || 1) + 1;
+      state.activity.unshift(event);
+      return;
+    }
+  }
+  state.activity.unshift({ id: ++state.activitySeq, method, params, at, streamKey, count: 1 });
+  state.activity.length = Math.min(state.activity.length, 240);
 }
 
 function renderActivity() {
@@ -2262,8 +2287,7 @@ function handleNotification(method, params) {
     loadLoginRequirements();
     return;
   }
-  state.activity.unshift({ method, params, at: Date.now() });
-  state.activity.length = Math.min(state.activity.length, 120);
+  pushActivity(method, params);
   const threadId = params.threadId || params.thread?.id;
   const runtime = runtimeFor(threadId);
   const visible = threadId && threadId === state.activeThread?.thread?.id;
@@ -3460,11 +3484,317 @@ function openApprovalPolicyMenu() {
   highlight();
 }
 
+const activityToolTypes = new Set([
+  "commandExecution",
+  "fileChange",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "collabAgentToolCall",
+  "webSearch",
+  "imageGeneration",
+  "imageView",
+  "sleep",
+]);
+
+function activityThreadId(event) {
+  const params = event?.params || {};
+  return params.threadId || params.thread?.id || params.turn?.threadId || params.thread_id || "";
+}
+
+function activityFirstLine(value = "") {
+  return String(value).split(/\r?\n/, 1)[0];
+}
+
+function activityItemName(item) {
+  if (!item) return "Event";
+  switch (item.type) {
+    case "commandExecution":
+      return item.command ? `Command · ${shorten(activityFirstLine(item.command), 56)}` : "Command";
+    case "fileChange":
+      return `Files · ${item.changes?.length || 0} changed`;
+    case "mcpToolCall":
+      return `MCP · ${[item.server, item.tool].filter(Boolean).join(" / ") || "tool"}`;
+    case "dynamicToolCall":
+      return `Tool · ${[item.namespace, item.tool].filter(Boolean).join(" / ") || item.name || "call"}`;
+    case "collabAgentToolCall":
+      return `Agent · ${item.tool || "coordination"}`;
+    case "agentMessage":
+      return "Assistant response";
+    case "reasoning":
+      return "Reasoning";
+    case "plan":
+      return "Plan";
+    case "userMessage":
+      return "User message";
+    case "contextCompaction":
+      return "Context compaction";
+    case "webSearch":
+      return "Web search";
+    case "imageGeneration":
+      return "Image generation";
+    case "imageView":
+      return "Image view";
+    case "sleep":
+      return "Waiting";
+    case "turnStatus":
+      return "Turn status";
+    default:
+      return item.type || "Event";
+  }
+}
+
+function activityStreamItemName(method) {
+  if (method.includes("agentMessage")) return "Assistant response";
+  if (method.includes("reasoning")) return "Reasoning";
+  if (method.includes("commandExecution")) return "Command output";
+  if (method.includes("plan")) return "Plan";
+  return "Stream";
+}
+
+function activityCategory(event) {
+  const params = event.params || {};
+  const item = params.item;
+  if (event.method === "error" || params.error || item?.error || item?.success === false || item?.status === "failed" || params.turn?.status === "failed") return "errors";
+  if (activityToolTypes.has(item?.type) || /tool|commandExecution|fileChange|webSearch|imageGeneration/i.test(event.method)) return "tools";
+  if (event.method.startsWith("turn/") || event.method.startsWith("item/") || event.method.startsWith("thread/")) return "turns";
+  return "events";
+}
+
+function activityTitle(event) {
+  const params = event.params || {};
+  const item = params.item;
+  const method = event.method;
+  if (method === "turn/started") return "Turn started";
+  if (method === "turn/completed") return `Turn ${params.turn?.status || "completed"}`;
+  if (method === "turn/plan/updated") return "Plan updated";
+  if (method === "turn/diff/updated") return "Diff updated";
+  if (method === "thread/started") return "Session opened";
+  if (method === "thread/status/changed") return `Session ${params.status?.type || "status changed"}`;
+  if (method === "thread/name/updated") return "Session renamed";
+  if (method === "thread/archived") return "Session archived";
+  if (method === "thread/unarchived") return "Session restored";
+  if (method === "error") return "Error";
+  if (method.includes("requestApproval")) return "Approval requested";
+  if (method === "serverRequest/resolved") return "Request resolved";
+  if (method === "item/started") return `${activityItemName(item)} started`;
+  if (method === "item/completed") return `${activityItemName(item)} ${item?.status || "completed"}`;
+  if (method.includes("delta")) return `${activityStreamItemName(method)} updated`;
+  return method;
+}
+
+function activityDetail(event) {
+  const params = event.params || {};
+  const item = params.item;
+  if (params.error) return shorten(activityFirstLine(turnErrorText(params.error)), 180);
+  if (params.turn?.error) return shorten(activityFirstLine(turnErrorText(params.turn.error)), 180);
+  if (item?.error) return shorten(activityFirstLine(typeof item.error === "string" ? item.error : turnErrorText(item.error)), 180);
+  if (item?.command) return shorten(activityFirstLine(item.command), 180);
+  if (item?.changes?.length) return shorten(item.changes.map(change => change.path || change.file || "file").slice(0, 4).join(", "), 180);
+  if (item?.arguments) {
+    try { return shorten(activityFirstLine(JSON.stringify(item.arguments)), 180); } catch {}
+  }
+  if (params.delta) return shorten(activityFirstLine(params.delta), 180);
+  if (params.text) return shorten(activityFirstLine(params.text), 180);
+  if (params.status?.type) return params.status.type;
+  if (params.turn?.id) return `Turn ${shorten(params.turn.id, 12)}`;
+  if (params.thread?.id) return `Session ${shorten(params.thread.id, 12)}`;
+  if (item?.id) return item.id;
+  return "";
+}
+
+function activityPayload(event) {
+  let value = "";
+  try {
+    value = JSON.stringify(event.params ?? null, (_key, item) => typeof item === "string" && item.length > 4000
+      ? `${item.slice(0, 4000)}… [${item.length} chars]`
+      : item, 2);
+  } catch {
+    value = String(event.params);
+  }
+  return value.length > 24_000 ? `${value.slice(0, 24_000)}\n… truncated (${value.length} chars)` : value;
+}
+
+function activityEventMarkup(event) {
+  const category = activityCategory(event);
+  const kind = category === "errors" ? "error" : category === "tools" ? "tool" : category === "turns" ? "turn" : "event";
+  const iconName = kind === "error" ? "alert" : kind === "tool" ? "tool" : kind === "turn" ? "message" : "info";
+  const title = activityTitle(event);
+  const detail = activityDetail(event);
+  const time = new Date(event.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const count = event.count > 1 ? `<span class="activity-count" title="${event.count} updates">×${event.count}</span>` : "";
+  const open = state.activityExpanded.has(event.id);
+  return `<details class="activity-event" data-event-id="${event.id}" ${open ? "open" : ""}>
+    <summary>
+      <span class="activity-icon" data-kind="${kind}">${icon(iconName)}</span>
+      <span class="activity-event-copy"><strong>${esc(title)}</strong><small>${esc(detail || event.method)}</small></span>
+      <span class="activity-event-side">${count}<time datetime="${new Date(event.at).toISOString()}" title="${esc(relativeTime(event.at / 1000))}">${time}</time>${icon("chevron-right", "activity-chevron")}</span>
+    </summary>
+    <div class="activity-event-body">
+      <div class="activity-event-meta"><code>${esc(event.method)}</code><span>${esc(activityThreadId(event)?.slice(0, 8) || "host")}</span></div>
+      <pre class="activity-payload" data-activity-payload="${event.id}">${open ? esc(activityPayload(event)) : ""}</pre>
+      <div class="activity-event-actions"><button type="button" data-activity-copy="${event.id}">${icon("copy")}Copy JSON</button></div>
+    </div>
+  </details>`;
+}
+
+function activityInScope(event) {
+  const threadId = state.activeThread?.thread?.id;
+  if (state.activityScope !== "session" || !threadId) return true;
+  return activityThreadId(event) === threadId;
+}
+
+function activityMatches(event) {
+  if (state.activityFilter !== "all" && activityCategory(event) !== state.activityFilter) return false;
+  const query = state.activityQuery.trim().toLowerCase();
+  if (!query) return true;
+  return [event.method, activityTitle(event), activityDetail(event), activityThreadId(event)]
+    .join(" ")
+    .toLowerCase()
+    .includes(query);
+}
+
+function renderActivityList(root, { resetScroll = false } = {}) {
+  const list = root.querySelector("[data-activity-list]");
+  if (!list) return;
+  const scoped = state.activity.filter(activityInScope);
+  const counts = {
+    all: scoped.length,
+    turns: scoped.filter(event => activityCategory(event) === "turns").length,
+    tools: scoped.filter(event => activityCategory(event) === "tools").length,
+    errors: scoped.filter(event => activityCategory(event) === "errors").length,
+  };
+  for (const [key, value] of Object.entries(counts)) {
+    const target = root.querySelector(`[data-activity-count="${key}"]`);
+    if (target) target.textContent = String(value);
+  }
+  const threadId = state.activeThread?.thread?.id;
+  const sessionButton = root.querySelector('[data-activity-scope="session"]');
+  const sessionCount = root.querySelector('[data-activity-scope-count="session"]');
+  const allCount = root.querySelector('[data-activity-scope-count="all"]');
+  if (sessionCount) sessionCount.textContent = String(threadId ? state.activity.filter(event => activityThreadId(event) === threadId).length : 0);
+  if (allCount) allCount.textContent = String(state.activity.length);
+  if (sessionButton) sessionButton.disabled = !threadId;
+  for (const button of root.querySelectorAll("[data-activity-scope]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.activityScope === state.activityScope));
+  }
+  for (const button of root.querySelectorAll("[data-activity-filter]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.activityFilter === state.activityFilter));
+  }
+  const filtered = scoped.filter(activityMatches);
+  const visible = root.querySelector("[data-activity-visible]");
+  if (visible) visible.textContent = `${filtered.length} of ${scoped.length} events`;
+  for (const detail of list.querySelectorAll("details.activity-event")) {
+    const id = Number(detail.dataset.eventId);
+    if (detail.open) state.activityExpanded.add(id);
+    else state.activityExpanded.delete(id);
+  }
+  const oldTop = root.scrollTop;
+  const oldHeight = root.scrollHeight;
+  list.innerHTML = filtered.length
+    ? filtered.map(activityEventMarkup).join("")
+    : `<div class="empty-inspector activity-empty">${state.activity.length ? "No activity matches these filters." : "No activity yet. Notifications from this session will appear here."}${state.activity.length ? '<button type="button" data-activity-reset>Clear filters</button>' : ""}</div>`;
+  if (resetScroll) root.scrollTop = 0;
+  else if (oldTop > 8) root.scrollTop = Math.max(0, oldTop + root.scrollHeight - oldHeight);
+}
+
+async function copyActivityEvent(event) {
+  if (!event) return;
+  const text = JSON.stringify({ method: event.method, at: new Date(event.at).toISOString(), count: event.count || 1, params: event.params }, null, 2);
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+    await navigator.clipboard.writeText(text);
+    toast("Activity copied");
+  } catch {
+    toast("Could not copy activity. Select the JSON and copy it manually.", "error");
+  }
+}
+
+function renderActivityInspector(root) {
+  if (!root.querySelector(".activity-inspector")) {
+    root.innerHTML = `<div class="activity-inspector">
+      <div class="activity-toolbar">
+        <div class="activity-toolbar-row">
+          <div class="activity-scope" role="group" aria-label="Activity scope">
+            <button type="button" data-activity-scope="session">This session <span data-activity-scope-count="session">0</span></button>
+            <button type="button" data-activity-scope="all">All sessions <span data-activity-scope-count="all">0</span></button>
+          </div>
+          <button type="button" class="activity-clear" data-activity-clear title="Clear the local activity log">Clear</button>
+        </div>
+        <label class="activity-search">${icon("search")}<input type="search" aria-label="Filter activity" placeholder="Filter activity" value="${esc(state.activityQuery)}"></label>
+        <div class="activity-filters" role="group" aria-label="Activity category">
+          <button type="button" data-activity-filter="all">All <span data-activity-count="all">0</span></button>
+          <button type="button" data-activity-filter="turns">Turns <span data-activity-count="turns">0</span></button>
+          <button type="button" data-activity-filter="tools">Tools <span data-activity-count="tools">0</span></button>
+          <button type="button" data-activity-filter="errors">Errors <span data-activity-count="errors">0</span></button>
+        </div>
+        <div class="activity-meta"><span data-activity-visible></span><span>Newest first</span></div>
+      </div>
+      <div class="activity-list" data-activity-list></div>
+    </div>`;
+    const toolbar = root.querySelector(".activity-toolbar");
+    toolbar.addEventListener("click", (event) => {
+      const scope = event.target.closest("[data-activity-scope]");
+      if (scope) {
+        state.activityScope = scope.dataset.activityScope;
+        renderActivityList(root, { resetScroll: true });
+        return;
+      }
+      const filter = event.target.closest("[data-activity-filter]");
+      if (filter) {
+        state.activityFilter = filter.dataset.activityFilter;
+        renderActivityList(root, { resetScroll: true });
+        return;
+      }
+      if (event.target.closest("[data-activity-clear]")) {
+        state.activity = [];
+        state.activityExpanded.clear();
+        renderActivityList(root);
+      }
+    });
+    const search = root.querySelector(".activity-search input");
+    search.addEventListener("input", () => {
+      state.activityQuery = search.value;
+      renderActivityList(root, { resetScroll: true });
+    });
+    const list = root.querySelector("[data-activity-list]");
+    list.addEventListener("click", (event) => {
+      if (event.target.closest("[data-activity-reset]")) {
+        state.activityQuery = "";
+        state.activityFilter = "all";
+        search.value = "";
+        renderActivityList(root, { resetScroll: true });
+        return;
+      }
+      const copy = event.target.closest("[data-activity-copy]");
+      if (!copy) return;
+      void copyActivityEvent(state.activity.find(entry => entry.id === Number(copy.dataset.activityCopy)));
+    });
+    list.addEventListener("toggle", (event) => {
+      if (!event.target.matches?.("details.activity-event")) return;
+      const id = Number(event.target.dataset.eventId);
+      if (event.target.open) {
+        state.activityExpanded.add(id);
+        const payload = event.target.querySelector("[data-activity-payload]");
+        if (payload && !payload.textContent) {
+          const entry = state.activity.find(item => item.id === id);
+          if (entry) payload.textContent = activityPayload(entry);
+        }
+      } else state.activityExpanded.delete(id);
+    }, true);
+  }
+  renderActivityList(root);
+}
+
 function renderInspector() {
   const root = $("#inspector-content");
   if (!root) return;
-  if ($(".inspector-tabs button.active")?.dataset.inspectorTab === "activity") {
-    root.innerHTML = state.activity.length ? state.activity.slice(0, 60).map((event) => `<div class="event-row"><span class="event-dot"></span><div><strong>${esc(event.method)}</strong><small>${esc(relativeTime(event.at / 1000))}</small></div></div>`).join("") : `<div class="empty-inspector">No activity yet.</div>`;
+  const activityTab = $(".inspector-tabs button.active")?.dataset.inspectorTab === "activity";
+  const eyebrow = $("#inspector-eyebrow");
+  const title = $("#inspector-title");
+  if (eyebrow) eyebrow.textContent = activityTab ? "SESSION" : "WORKSPACE";
+  if (title) title.textContent = activityTab ? "Activity" : "Changes";
+  if (activityTab) {
+    renderActivityInspector(root);
     return;
   }
   if (state.diff) {

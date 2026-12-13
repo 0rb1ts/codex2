@@ -23,8 +23,8 @@ arbitrary TypeScript. Diagram connections describe flow and never execute code.
 ```
 
 Nodes have short stable id, title, kind, optional description, parent and position
-`{x,y}`. Kinds: task, agent, decision, parallel, loop, review, artifact, group,
-input, output, note. Declaration nodes start planned; a diagram cannot prove work
+`{x,y}`. Kinds: task, agent, decision, parallel, merge, loop, review, schedule,
+artifact, group, input, output, note. Declaration nodes start planned; a diagram cannot prove work
 completed. Connection kinds: sequence (default), dependency, branch, feedback,
 data, contains. Labels are optional. Parent nodes must exist; containment cycles
 are rejected. Workflow loops belong in feedback edges, not cyclic parent groups.
@@ -45,7 +45,7 @@ available through All activity and search.
 
 Node type uses a pale color and a distinct outline: agents are violet, decisions
 are amber with angled sides, loops are teal with a double outline, reviews use a
-folded corner, and inputs/outputs use capsule shapes. Type colors remain stable
+folded corner, schedules use a clock mark, and inputs/outputs use capsule shapes. Type colors remain stable
 across execution states. A running node's surface pulses gently; its text stays
 steady, the pulse stops on completion/interruption, and reduced-motion settings
 disable it. Data/sequence/branch connections are solid, dependencies dashed and
@@ -74,6 +74,41 @@ Checkpoints and stable keys prevent graph duplication on resume. Reused steps
 show that their saved result was reused. A fresh run owns a separate live graph.
 The source, initial graph and UI are pinned for each run; editing the declaration
 does not hot-swap running code or a saved run's graph.
+
+## Runtime controls on nodes
+
+A declared node may expose live parameters to the graph inspector. The user
+opens the node while an instance is running and changes the value in place; the
+change is persisted with the run, delivered to the workflow process and read
+through `ctx.control(key)`. This is how a parallel node can expose its
+concurrency, or a loop can expose a batch size, without restarting the instance.
+
+```json
+{
+  "id": "summaries",
+  "kind": "parallel",
+  "title": "Summarize independently",
+  "controls": [
+    {
+      "key": "summaryParallelism",
+      "label": "Parallel workers",
+      "type": "range",
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "value": 4
+    }
+  ]
+}
+```
+
+Control keys share the flat run-control namespace, so use a node prefix when the
+same setting appears on multiple nodes (`reader.parallelism`,
+`writer.parallelism`). Types are text, number, range, checkbox and select.
+Select options are strings or `{value,label}` objects. The blueprint team can
+add these declarations through `flow_apply` using `fields.controls`, and the
+workflow implementation reads them with `ctx.control("summaryParallelism", 4)`.
+The control form is disabled for previews and for instances that already stopped.
 
 ## Dynamic tasks and results
 
@@ -117,6 +152,11 @@ Published results are references to saved run outputs, not copies in every node.
 `ctx.publish(key,data,{from?})` adds a data connection from the specified node,
 current step or most recent completed operation in that scope. A selected node
 opens saved step results, worker conversation, review or output on demand.
+
+Scheduled tasks create or update a `schedule` node. When the host fires one, the
+normal event lifecycle marks that node running and then completed, so the graph
+shows the wake-up point without a separate polling UI. Keep schedule data small
+and publish large results as artifacts.
 
 Limits: 5000 nodes, 15000 edges, 2 MiB graph metadata, 16000 characters per detail.
 Keep large results in published outputs or files. Automatic recording reaching a

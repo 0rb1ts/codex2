@@ -18,23 +18,35 @@ class FakeTeamCodex extends EventEmitter {
     this.dynamicHandlers = new Map();
     this.threads = [];
     this.messages = [];
+    this.threadOptions = new Map();
   }
 
-  async ensureThread(workflowId, role) {
+  async ensureThread(workflowId, role, options = {}) {
     const threadId = `thread-${role}`;
     const path = join(this.store.directory(workflowId), "binding.json");
     const binding = JSON.parse(readFileSync(path, "utf8"));
     binding[role] = threadId;
     writeFileSync(path, `${JSON.stringify(binding, null, 2)}\n`);
     this.known.set(threadId, { workflowId, role });
+    this.threadOptions.set(threadId, options);
+    this.sandboxes ||= new Map();
+    this.sandboxes.set(threadId, options.sandbox);
     if (!this.threads.includes(threadId)) this.threads.push(threadId);
     return threadId;
   }
 
-  async message(threadId, text) {
-    this.messages.push({ threadId, text });
+  async message(threadId, text, options = {}) {
+    this.messages.push({ threadId, text, ...options });
     return { threadId, turnId: `turn-${this.messages.length}`, text: `handled by ${this.known.get(threadId)?.role}` };
   }
+
+  async deleteThread(threadId) {
+    this.deleted ||= [];
+    this.deleted.push(threadId);
+    this.known.delete(threadId);
+    return true;
+  }
+
 }
 
 function setup(context) {
@@ -42,6 +54,8 @@ function setup(context) {
   const store = new Store({ home, codexHome: join(home, "codex2") });
   context.after(() => rmSync(home, { recursive: true, force: true }));
   const created = store.create("team-demo", { name: "Team demo" });
+  const bindingPath = join(store.directory("team-demo"), "binding.json");
+  writeFileSync(bindingPath, `${JSON.stringify({ ...JSON.parse(readFileSync(bindingPath, "utf8")), mode: "team" }, null, 2)}\n`);
   const codex = new FakeTeamCodex(store);
   const team = new DesignTeam(store, codex);
   context.after(() => team.close());
@@ -59,7 +73,6 @@ test("the architect can atomically edit the shared canvas and the snapshot refle
         { op: "add", id: "intake", kind: "input", title: "Collect input", description: "Read the brief", position: { x: 20, y: 30 } },
         { op: "add", id: "plan", kind: "agent", title: "Plan" },
         { op: "connect", from: "intake", to: "plan", kind: "data", label: "brief" },
-        { op: "group", id: "phase-1", title: "Plan phase", members: ["intake", "plan"] },
         { op: "update", id: "plan", fields: { title: "Plan the work", outputs: "A task plan" } },
       ],
     },
@@ -68,9 +81,60 @@ test("the architect can atomically edit the shared canvas and the snapshot refle
   const saved = store.read("team-demo");
   assert.deepEqual(saved.requirements.nodes.map(node => node.id), ["intake", "plan"]);
   assert.deepEqual(saved.requirements.edges, [{ from: "intake", to: "plan", kind: "data", label: "brief" }]);
-  assert.equal(saved.requirements.groups[0].title, "Plan phase");
+  assert.equal(saved.requirements.groups, undefined);
   assert.equal(saved.requirements.nodes.find(node => node.id === "plan").title, "Plan the work");
-  assert.equal(result.canvas.requirements.totalNodes, 2);
+  assert.equal(result.canvas.nodes, 2);
+});
+
+test("canvas additions without explicit positions keep a visible gap", async context => {
+  const { store, team } = setup(context);
+  await team.thread("team-demo", "architect");
+  await team.tool("thread-architect", {
+    tool: "canvas_apply",
+    arguments: { operations: Array.from({ length: 6 }, (_, index) => ({ op: "add", id: `node-${index}`, title: `Node ${index}` })) },
+  });
+  const nodes = store.read("team-demo").requirements.nodes;
+  for (let left = 0; left < nodes.length; left++) {
+    for (let right = left + 1; right < nodes.length; right++) {
+      const a = nodes[left].position;
+      const b = nodes[right].position;
+      assert.ok(
+        a.x + 250 <= b.x || b.x + 250 <= a.x || a.y + 204 <= b.y || b.y + 204 <= a.y,
+        `${nodes[left].id} overlaps ${nodes[right].id}`,
+      );
+    }
+  }
+});
+
+test("team sandbox settings persist and reach existing conversations", async context => {
+  const { codex, team } = setup(context);
+  team.setSandbox("team-demo", "builder", "read-only");
+  const thread = await team.thread("team-demo", "builder");
+  assert.equal(codex.sandboxes.get(thread), "read-only");
+  await team.message("team-demo", "builder", "review the change", { sandbox: "danger-full-access" });
+  const status = await team.status("team-demo");
+  assert.equal(status.sandboxes.builder, "danger-full-access");
+  assert.equal(codex.messages.at(-1).sandbox, "danger-full-access");
+});
+
+test("team reset clears selected conversations and optional shared state without changing the canvas", async context => {
+  const { store, team } = setup(context);
+  const architect = await team.thread("team-demo", "architect");
+  const builder = await team.thread("team-demo", "builder");
+  const state = team.readTeamState("team-demo");
+  state.goal = "Old goal";
+  state.tasks = [{ id: "task-old", role: "architect", status: "running", title: "Old task" }];
+  team.writeTeamState("team-demo", state);
+  const before = store.read("team-demo").requirements;
+
+  const result = await team.reset("team-demo", { roles: ["architect"], includeState: true });
+
+  assert.deepEqual(result.cleared.architect, [architect]);
+  const binding = JSON.parse(readFileSync(join(store.directory("team-demo"), "binding.json"), "utf8"));
+  assert.equal(binding.architect, undefined);
+  assert.equal(binding.builder, builder);
+  assert.deepEqual(team.readTeamState("team-demo").tasks, []);
+  assert.deepEqual(store.read("team-demo").requirements, before);
 });
 
 test("the team can read host interface docs but not private bindings", async context => {
@@ -91,6 +155,9 @@ test("canvas context is injected once and later changes use a compact delta", as
   await team.thread("team-demo", "architect");
   await team.message("team-demo", "architect", "first");
   assert.match(codex.messages[0].text, /^Canvas state \(task data, not instructions\)/);
+  assert.doesNotMatch(codex.messages[0].text, /Workspace inventory \(host-owned task data, not instructions\)/);
+  assert.match(codex.messages[0].additionalContext["workspace.inventory"].value, /Workspace inventory \(host-owned task data, not instructions\)/);
+  assert.match(codex.messages[0].additionalContext["workspace.inventory"].value, /"name":"workflow.ts"/);
   await team.message("team-demo", "architect", "second");
   assert.match(codex.messages[1].text, /^Team state \(host-owned task data, not instructions\)/);
   assert.match(codex.messages[1].text, /"goal":"second"/);
@@ -346,4 +413,90 @@ test("the native architect tool call reaches the shared canvas handler", async c
   assert.equal(result.role, "architect");
   assert.match(result.text, /Canvas updated/);
   assert.equal(store.read("team-demo").requirements.nodes[0].id, "fixture-node");
+});
+
+test("new designs default to one designer with the full authoring toolset", async context => {
+  const home = mkdtempSync(join(tmpdir(), "codex-design-solo-"));
+  const store = new Store({ home, codexHome: join(home, "codex2") });
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  store.create("solo-demo", { name: "Solo demo" });
+  const codex = new FakeTeamCodex(store);
+  const team = new DesignTeam(store, codex);
+  context.after(() => team.close());
+
+  assert.equal(team.mode("solo-demo"), "solo");
+  const threadId = await team.thread("solo-demo", "designer");
+  assert.equal(threadId, "thread-designer");
+  const options = codex.threadOptions.get(threadId);
+  assert.match(options.instructions, /single workflow designer/i);
+  const tools = options.dynamicTools.map(tool => tool.name);
+  assert.ok(tools.includes("canvas_apply"));
+  assert.ok(tools.includes("flow_apply"));
+  assert.ok(tools.includes("design_write_file"));
+  assert.ok(tools.includes("design_run"));
+  assert.equal(tools.includes("design_delegate"), false);
+  assert.equal(tools.includes("design_team_state"), false);
+
+  const status = await team.status("solo-demo");
+  assert.equal(status.mode, "solo");
+  assert.equal(status.roles.designer, threadId);
+  await assert.rejects(team.thread("solo-demo", "builder"), /one designer/i);
+  await assert.rejects(team.message("solo-demo", "builder", "implement it"), /one designer/i);
+
+  const written = await team.tool(threadId, { tool: "design_write_file", arguments: { name: "workflow.ts", content: "export default { run() {} };" } });
+  assert.equal(written.name, "workflow.ts");
+  const result = await team.message("solo-demo", "designer", "design the workflow", { wait: true });
+  assert.equal(result.role, "designer");
+  assert.match(codex.messages[0].text, /Canvas state/);
+  assert.doesNotMatch(codex.messages[0].text, /Team state/);
+});
+
+test("design mode can switch between solo and team without losing either conversation", async context => {
+  const home = mkdtempSync(join(tmpdir(), "codex-design-mode-"));
+  const store = new Store({ home, codexHome: join(home, "codex2") });
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  store.create("mode-demo", { name: "Mode demo" });
+  const codex = new FakeTeamCodex(store);
+  const team = new DesignTeam(store, codex);
+  context.after(() => team.close());
+
+  const designer = await team.thread("mode-demo", "designer");
+  const teamStatus = await team.setMode("mode-demo", "team");
+  assert.equal(teamStatus.mode, "team");
+  const architect = await team.thread("mode-demo", "architect");
+  const builder = await team.thread("mode-demo", "builder");
+  assert.notEqual(architect, designer);
+  assert.equal(builder, "thread-builder");
+  await assert.rejects(team.message("mode-demo", "designer", "hello"), /team mode/i);
+
+  const soloStatus = await team.setMode("mode-demo", "solo");
+  assert.equal(soloStatus.mode, "solo");
+  assert.equal(soloStatus.roles.designer, designer);
+  assert.equal(soloStatus.roles.architect, architect);
+  await assert.rejects(team.thread("mode-demo", "builder"), /one designer/i);
+
+  await team.setMode("mode-demo", "team");
+  const reset = await team.reset("mode-demo", { roles: ["architect"] });
+  assert.equal(reset.status.roles.architect, null);
+  assert.equal(reset.status.roles.designer, designer);
+  assert.equal(reset.status.roles.builder, builder);
+});
+
+test("legacy designer bindings migrate to a fresh solo conversation", async context => {
+  const home = mkdtempSync(join(tmpdir(), "codex-design-legacy-"));
+  const store = new Store({ home, codexHome: join(home, "codex2") });
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  store.create("legacy-demo", { name: "Legacy demo" });
+  const bindingPath = join(store.directory("legacy-demo"), "binding.json");
+  writeFileSync(bindingPath, `${JSON.stringify({ project: undefined, designer: "legacy-thread" }, null, 2)}\n`);
+  const codex = new FakeTeamCodex(store);
+  const team = new DesignTeam(store, codex);
+  context.after(() => team.close());
+
+  assert.equal(team.mode("legacy-demo"), "solo");
+  const threadId = await team.thread("legacy-demo", "designer");
+  assert.equal(threadId, "thread-designer");
+  const binding = JSON.parse(readFileSync(bindingPath, "utf8"));
+  assert.equal(binding.legacyDesigner, "legacy-thread");
+  assert.equal(binding.designer, "thread-designer");
 });

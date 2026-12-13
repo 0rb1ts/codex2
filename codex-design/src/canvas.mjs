@@ -1,7 +1,7 @@
 import { contentKey } from "./store.mjs";
 import { connectFlow, flowKey, putFlowNode, validateFlow } from "./flow.mjs";
 
-export const requirementKinds = ["task", "agent", "decision", "parallel", "loop", "review", "input", "output", "artifact", "note"];
+export const requirementKinds = ["task", "agent", "decision", "parallel", "merge", "loop", "review", "schedule", "input", "output", "artifact", "note"];
 export const relationKinds = ["sequence", "data", "dependency", "branch", "feedback"];
 
 function clone(value) {
@@ -20,6 +20,30 @@ function nextId(graph, prefix = "block") {
   return `${prefix}-${index}`;
 }
 
+function fallbackPosition(index) {
+  return { x: 60 + (index % 3) * 290, y: 70 + Math.floor(index / 3) * 190 };
+}
+
+function nextOpenPosition(graph) {
+  const width = 226;
+  const height = 180;
+  const gap = 24;
+  const occupied = graph.nodes.map((node, index) => node.position || fallbackPosition(index));
+  const overlaps = candidate => occupied.some(position =>
+    candidate.x < position.x + width + gap
+    && candidate.x + width + gap > position.x
+    && candidate.y < position.y + height + gap
+    && candidate.y + height + gap > position.y
+  );
+  for (let row = 0; row < 200; row++) {
+    for (let column = 0; column < 7; column++) {
+      const candidate = { x: 60 + column * 290, y: 70 + row * 230 };
+      if (!overlaps(candidate)) return candidate;
+    }
+  }
+  return { x: 60, y: 70 + graph.nodes.length * 230 };
+}
+
 function cleanNode(graph, node, existingId = null) {
   contentKey(node.id, `Requirement block ID (${node.title || "untitled"})`);
   if (graph.nodes.some(existing => existing.id === node.id && existing.id !== existingId)) throw new Error(`Duplicate requirement: ${node.id}`);
@@ -33,6 +57,9 @@ function cleanNode(graph, node, existingId = null) {
   for (const field of ["inputs", "outputs", "constraints"]) {
     if (node[field] !== undefined && (typeof node[field] !== "string" || node[field].length > 4000)) throw new Error(`Requirement ${field} are limited to 4000 characters`);
   }
+  for (const [field, max] of [["workers", 32], ["queueCapacity", 10000], ["batchSize", 10000], ["flushAfterMs", 86400000]]) {
+    if (node[field] !== undefined && (!Number.isInteger(node[field]) || node[field] < (field === "flushAfterMs" ? 0 : 1) || node[field] > max)) throw new Error(`Requirement ${field} must be an integer within range`);
+  }
   return node;
 }
 
@@ -41,8 +68,6 @@ function removeNode(graph, id) {
   const [removed] = graph.nodes.splice(index, 1);
   graph.edges = graph.edges.filter(edge => edge.from !== id && edge.to !== id);
   for (const node of graph.nodes) if (node.parent === id) node.parent = removed.parent ?? null;
-  for (const group of graph.groups || []) group.members = group.members.filter(member => member !== id);
-  if (graph.groups) graph.groups = graph.groups.filter(group => group.members.length);
 }
 
 export function applyCanvasOperations(requirements, operations) {
@@ -51,7 +76,6 @@ export function applyCanvasOperations(requirements, operations) {
   const graph = clone(requirements);
   graph.nodes ||= [];
   graph.edges ||= [];
-  if (graph.groups !== undefined) graph.groups ||= [];
 
   for (const operation of operations) {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("Each canvas operation must be an object");
@@ -62,11 +86,15 @@ export function applyCanvasOperations(requirements, operations) {
         kind: operation.kind || "task",
         title: operation.title,
         description: operation.description || "",
-        ...(operation.position ? { position: operation.position } : {}),
+        position: operation.position || nextOpenPosition(graph),
         ...(operation.acceptance !== undefined ? { acceptance: operation.acceptance } : {}),
         ...(operation.inputs !== undefined ? { inputs: operation.inputs } : {}),
         ...(operation.outputs !== undefined ? { outputs: operation.outputs } : {}),
         ...(operation.constraints !== undefined ? { constraints: operation.constraints } : {}),
+        ...(operation.workers !== undefined ? { workers: operation.workers } : {}),
+        ...(operation.queueCapacity !== undefined ? { queueCapacity: operation.queueCapacity } : {}),
+        ...(operation.batchSize !== undefined ? { batchSize: operation.batchSize } : {}),
+        ...(operation.flushAfterMs !== undefined ? { flushAfterMs: operation.flushAfterMs } : {}),
       });
       graph.nodes.push(node);
       if (operation.parent !== undefined) {
@@ -80,7 +108,7 @@ export function applyCanvasOperations(requirements, operations) {
       const node = graph.nodes[index];
       const fields = operation.fields || {};
       if (typeof fields !== "object" || Array.isArray(fields)) throw new Error("update.fields must be an object");
-      const allowed = new Set(["title", "description", "acceptance", "kind", "inputs", "outputs", "constraints", "position", "implementation", "verified", "needsUpdate", "parent"]);
+      const allowed = new Set(["title", "description", "acceptance", "kind", "inputs", "outputs", "constraints", "workers", "queueCapacity", "batchSize", "flushAfterMs", "position", "implementation", "verified", "needsUpdate", "parent"]);
       if (Object.keys(fields).some(key => !allowed.has(key))) throw new Error("update.fields contains an unsupported field");
       if (fields.kind !== undefined && !requirementKinds.includes(fields.kind)) throw new Error(`Unknown requirement kind: ${fields.kind}`);
       if (fields.parent !== undefined && fields.parent !== null) nodeIndex(graph, fields.parent);
@@ -114,27 +142,6 @@ export function applyCanvasOperations(requirements, operations) {
       graph.edges = graph.edges.filter(edge => !(edge.from === operation.from && edge.to === operation.to));
       continue;
     }
-    if (op === "group") {
-      const members = operation.members;
-      if (!Array.isArray(members) || members.length < 2 || new Set(members).size !== members.length) throw new Error("group.members needs at least two distinct blocks");
-      for (const member of members) nodeIndex(graph, member);
-      graph.groups ||= [];
-      const id = operation.id || (() => {
-        let index = graph.groups.length + 1;
-        while (graph.groups.some(group => group.id === `group-${index}`)) index++;
-        return `group-${index}`;
-      })();
-      contentKey(id, "Phase ID");
-      if (graph.groups.some(group => group.id === id)) throw new Error(`Phase ${id} already exists`);
-      for (const group of graph.groups) group.members = group.members.filter(member => !members.includes(member));
-      graph.groups = graph.groups.filter(group => group.members.length);
-      graph.groups.push({ id, title: String(operation.title || "Phase").slice(0, 120), members });
-      continue;
-    }
-    if (op === "ungroup") {
-      graph.groups = (graph.groups || []).filter(group => group.id !== operation.id);
-      continue;
-    }
     throw new Error(`Unknown canvas operation: ${op}`);
   }
   return graph;
@@ -150,6 +157,7 @@ export function applyFlowOperations(flow, operations) {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("Each flow operation must be an object");
     if (operation.op === "add") {
       putFlowNode(graph, operation.id, {
+        ...(operation.fields || {}),
         ...(operation.title ? { title: operation.title } : {}),
         ...(operation.kind ? { kind: operation.kind } : {}),
         ...(operation.description ? { description: operation.description } : {}),
@@ -220,6 +228,7 @@ export function canvasSnapshot(requirements, flow, { nodeLimit = 160, edgeLimit 
     status: node.status || "planned",
     ...(node.parent ? { parent: node.parent } : {}),
     ...(node.refs ? { refs: node.refs } : {}),
+    ...(node.controls?.length ? { controls: node.controls.slice(0, 8) } : {}),
   }));
   const flowIds = new Set(flowNodes.map(node => node.id));
   const flowEdges = (flow?.edges || []).filter(edge => flowIds.has(edge.from) && flowIds.has(edge.to)).slice(0, 200);
@@ -229,7 +238,6 @@ export function canvasSnapshot(requirements, flow, { nodeLimit = 160, edgeLimit 
       totalEdges: requirements.edges.length,
       nodes,
       edges,
-      groups: (requirements.groups || []).slice(0, 40),
       omittedNodes: Math.max(0, requirements.nodes.length - nodes.length),
     },
     implementationFlow: {

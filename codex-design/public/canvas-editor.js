@@ -4,13 +4,9 @@ import { EdgeRouter, measureBlocks } from "./edge-router.js";
 
 const clipboardKind = "codex-design-blocks";
 
-export function remainingGroups(groups = [], members) {
-  return groups.map(group => ({ ...group, members: group.members.filter(id => members.has(id)) })).filter(group => group.members.length);
-}
-
 export class CanvasEditor {
-  constructor({ root, context, persist, selectionChanged, report, add, fit, arrange, editEdge, editGroup, addNext, addBranches }) {
-    Object.assign(this, { root, context, persist, selectionChanged, report, add, fit, arrange, editEdge, editGroup, addNext, addBranches });
+  constructor({ root, context, persist, selectionChanged, report, add, fit, arrange, editEdge, addNext, addBranches }) {
+    Object.assign(this, { root, context, persist, selectionChanged, report, add, fit, arrange, editEdge, addNext, addBranches });
     this.selected = new Set();
     this.primary = null;
     this.history = [];
@@ -23,7 +19,7 @@ export class CanvasEditor {
     root.addEventListener("keydown", event => this.keydown(event));
     root.addEventListener("contextmenu", event => {
       event.preventDefault();
-      const target = event.target.closest("[data-block], [data-edge], [data-group]") || event.target;
+      const target = event.target.closest("[data-block], [data-edge]") || event.target;
       const location = { target, clientX: event.clientX, clientY: event.clientY };
       this.run(() => this.openMenu(location));
     });
@@ -176,8 +172,7 @@ export class CanvasEditor {
     const nodes = graph.nodes.flatMap((node, index) => this.selected.has(node.id) ? [{ ...structuredClone(node), position: { ...this.nodePosition(node, index) } }] : []);
     const edges = graph.edges.filter(edge => this.selected.has(edge.from) && this.selected.has(edge.to));
     const externalEdges = cut ? graph.edges.filter(edge => this.selected.has(edge.from) !== this.selected.has(edge.to)) : [];
-    const groups = (graph.groups || []).filter(group => group.members.every(id => this.selected.has(id)));
-    const payload = { kind: clipboardKind, version: 1, workflowId, operation: cut ? "cut" : "copy", nodes, edges, externalEdges, groups };
+    const payload = { kind: clipboardKind, version: 1, workflowId, operation: cut ? "cut" : "copy", nodes, edges, externalEdges };
     this.clipboard = payload;
     try { await navigator.clipboard.writeText(JSON.stringify(payload)); } catch {}
     if (cut) {
@@ -187,7 +182,6 @@ export class CanvasEditor {
       const next = structuredClone(graph);
       next.nodes = next.nodes.filter(node => !ids.has(node.id));
       next.edges = next.edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to));
-      if (next.groups) next.groups = remainingGroups(next.groups, new Set(next.nodes.map(node => node.id)));
       await this.commit(next, revision);
       this.select([]);
     }
@@ -205,7 +199,6 @@ export class CanvasEditor {
         ids.add(node.id);
       }
       if (!data.edges.every(edge => edge && ids.has(edge.from) && ids.has(edge.to))) return null;
-      if (data.groups !== undefined && (!Array.isArray(data.groups) || data.groups.length > 200 || data.groups.some(group => !group || typeof group.id !== "string" || typeof group.title !== "string" || !Array.isArray(group.members) || !group.members.length || !group.members.every(id => ids.has(id))))) return null;
       return data;
     } catch { return null; }
   }
@@ -243,17 +236,6 @@ export class CanvasEditor {
       graph.nodes.push(node);
     }
     for (const edge of payload.edges) graph.edges.push({ ...structuredClone(edge), from: mapping.get(edge.from), to: mapping.get(edge.to) });
-    if (payload.groups?.length) {
-      graph.groups ||= [];
-      const groupIds = new Set(graph.groups.map(group => group.id));
-      let nextGroup = 1;
-      for (const source of payload.groups) {
-        while (groupIds.has(`group-${nextGroup}`)) nextGroup++;
-        const id = moving && !groupIds.has(source.id) ? source.id : `group-${nextGroup++}`;
-        groupIds.add(id);
-        graph.groups.push({ ...structuredClone(source), id, members: source.members.map(member => mapping.get(member)) });
-      }
-    }
     if (moving && Array.isArray(payload.externalEdges)) {
       for (const edge of payload.externalEdges.slice(0, 4000)) {
         if (edge && ids.has(edge.from) && ids.has(edge.to) && !graph.edges.some(existing => existing.from === edge.from && existing.to === edge.to)) graph.edges.push(structuredClone(edge));
@@ -270,7 +252,7 @@ export class CanvasEditor {
     const { graph } = this.context();
     const nodes = graph.nodes.flatMap((node, index) => this.selected.has(node.id) ? [{ ...structuredClone(node), position: this.nodePosition(node, index) }] : []);
     if (!nodes.length) return;
-    await this.paste(null, { nodes, edges: graph.edges.filter(edge => this.selected.has(edge.from) && this.selected.has(edge.to)), groups: (graph.groups || []).filter(group => group.members.every(id => this.selected.has(id))) });
+    await this.paste(null, { nodes, edges: graph.edges.filter(edge => this.selected.has(edge.from) && this.selected.has(edge.to)) });
   }
 
   async removeSelection() {
@@ -279,37 +261,9 @@ export class CanvasEditor {
     const graph = structuredClone(this.context().graph);
     graph.nodes = graph.nodes.filter(node => !this.selected.has(node.id));
     graph.edges = graph.edges.filter(edge => !this.selected.has(edge.from) && !this.selected.has(edge.to));
-    if (graph.groups) graph.groups = remainingGroups(graph.groups, new Set(graph.nodes.map(node => node.id)));
     await this.commit(graph);
     this.select([]);
     this.announce(`Blocks deleted · ${this.command}Z to undo`);
-  }
-
-  async groupSelection(title) {
-    this.ensureEditable();
-    if (this.selected.size < 2) throw new Error("Select at least two blocks to create a phase.");
-    const graph = structuredClone(this.context().graph);
-    const members = [...this.selected];
-    const ids = new Set((graph.groups || []).map(group => group.id));
-    let next = 1;
-    while (ids.has(`group-${next}`)) next++;
-    graph.groups = (graph.groups || []).map(group => ({ ...group, members: group.members.filter(id => !this.selected.has(id)) })).filter(group => group.members.length);
-    graph.groups.push({ id: `group-${next}`, title: title || `Phase ${next}`, members });
-    const top = Math.min(...graph.nodes.filter(node => this.selected.has(node.id)).map(node => this.nodePosition(node, graph.nodes.indexOf(node)).y));
-    if (top < 56) for (const node of graph.nodes) if (this.selected.has(node.id)) node.position = { ...this.nodePosition(node, graph.nodes.indexOf(node)), y: this.nodePosition(node, graph.nodes.indexOf(node)).y + 56 - top };
-    await this.commit(graph);
-    this.select(members);
-    this.root.focus({ preventScroll: true });
-    this.announce("Phase created · drag its header to move the blocks together");
-  }
-
-  async ungroup(id) {
-    this.ensureEditable();
-    const graph = structuredClone(this.context().graph);
-    graph.groups = (graph.groups || []).filter(group => group.id !== id);
-    await this.commit(graph);
-    this.selectionChanged(this.primary);
-    this.root.focus({ preventScroll: true });
   }
 
   startConnection(id) {
@@ -372,7 +326,6 @@ export class CanvasEditor {
     if (!this.context().graph) return;
     const block = event.target.closest("[data-block]");
     const edge = event.target.closest("[data-edge]");
-    const group = event.target.closest("[data-group]");
     if (block && !this.selected.has(block.dataset.block)) this.select([block.dataset.block]);
     this.root.focus({ preventScroll: true });
     const position = this.point(event);
@@ -386,15 +339,11 @@ export class CanvasEditor {
       item("Duplicate", () => this.duplicate(), `${this.command}D`, editable, "layers");
       item("Add next block", () => this.addNext(block.dataset.block), "", editable, "plus");
       if (this.context().graph.nodes.find(node => node.id === block.dataset.block)?.kind === "decision") item("Add Yes / No branches", () => this.addBranches(block.dataset.block), "", editable, "branch");
-      item("Group selection", () => this.groupSelection(), `${this.command}G`, editable && this.selected.size > 1, "layers");
       item("Paste here", () => this.paste(position), `${this.command}V`, editable, "paste");
       separator();
       if (this.connection && this.connection.from !== block.dataset.block) item("Connect here", () => this.connectTo(block.dataset.block), "", editable, "link");
       item("Connect to…", () => this.startConnection(block.dataset.block), "", editable, "link");
       item("Delete selected blocks", () => this.removeSelection(), "Del", editable, "trash");
-    } else if (group) {
-      item("Rename phase…", () => this.editGroup(group.dataset.group), "", editable, "layers");
-      item("Ungroup blocks", () => this.ungroup(group.dataset.group), "", editable, "layers");
     } else if (edge) {
       const index = Number(edge.dataset.edge);
       item("Edit relationship…", () => this.editEdge(index), "", editable, "link");
@@ -410,7 +359,7 @@ export class CanvasEditor {
       item("Paste here", () => this.paste(position), `${this.command}V`, editable, "paste");
       item("Select all blocks", () => this.select(this.context().graph.nodes.map(node => node.id)), `${this.command}A`, !this.context().dirty, "grid");
       separator();
-      item("Arrange blocks", this.arrange, "", editable, "grid");
+      item("Arrange / restore layout", this.arrange, "", editable, "grid");
       item("Fit graph", this.fit, "", true, "fit");
     }
     separator();
@@ -458,7 +407,6 @@ export class CanvasEditor {
       if (key === "x") work = () => this.copy(true);
       if (key === "v") work = () => this.paste();
       if (key === "d") work = () => this.duplicate();
-      if (key === "g") work = () => this.groupSelection();
       if (key === "a") work = () => this.select(this.context().graph.nodes.map(node => node.id));
       if (key === "z") work = () => this.undo(event.shiftKey);
       if (key === "y") work = () => this.undo(true);

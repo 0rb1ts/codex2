@@ -13,6 +13,7 @@ import { Runtime } from "../src/runtime.mjs";
 import { existingHost, serve } from "../src/server.mjs";
 import { parallel } from "../sdk.mjs";
 import { listDirectories } from "../src/directories.mjs";
+import { buildCustomDocument } from "../src/custom.mjs";
 
 function fixture(context) {
   const root = mkdtempSync(join(tmpdir(), "codex-design-test-"));
@@ -77,6 +78,52 @@ test("workflow source supports common config and code file types", context => {
   assert.equal(store.read("config-copy").files["config/app.yaml"], "service:\n  port: 8080\n");
 });
 
+test("templates can be renamed without changing their ID, binding or source", context => {
+  const { root, store } = fixture(context);
+  const created = store.create("rename-demo", { project: root });
+  const renamed = store.rename("rename-demo", "  Better research name  ");
+  assert.equal(renamed.manifest.name, "Better research name");
+  assert.equal(renamed.manifest.id, "rename-demo");
+  assert.equal(renamed.binding.project, root);
+  assert.equal(renamed.files["workflow.ts"], created.files["workflow.ts"]);
+  assert.equal(store.list().find(workflow => workflow.id === "rename-demo").name, "Better research name");
+  assert.throws(() => store.rename("rename-demo", "   "), /1–120 characters/);
+  assert.throws(() => store.rename("rename-demo", "x".repeat(121)), /1–120 characters/);
+});
+
+test("custom UI documents inline local assets and reject missing entries", () => {
+  const files = {
+    "ui/index.html": '<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body><main>Custom app</main><script src="app.js"></script></body></html>',
+    "ui/styles.css": "main { color: red; }",
+    "ui/app.js": "document.querySelector('main').dataset.ready = 'yes';",
+  };
+  const html = buildCustomDocument(files, { mode: "custom", custom: { entry: "ui/index.html" } });
+  assert.match(html, /<style>main \{ color: red; \}<\/style>/);
+  assert.match(html, /<script[^>]*>document\.querySelector\('main'\)\.dataset\.ready = 'yes';<\/script>/);
+  assert.match(html, /Content-Security-Policy/);
+  assert.throws(() => buildCustomDocument({}, { mode: "custom", custom: { entry: "ui/missing.html" } }), /entry is missing/);
+});
+
+test("custom UI templates persist their entry and expose rendered HTML over HTTP", async context => {
+  const { root, store } = fixture(context);
+  const created = store.create("custom-ui", { project: root });
+  const next = store.updateFile("custom-ui", "ui/index.html", "<!doctype html><html><body><h1>Custom page</h1></body></html>", created.revision);
+  store.updateFile("custom-ui", "ui.json", JSON.stringify({
+    mode: "custom",
+    custom: { entry: "ui/index.html" },
+    panels: [],
+  }), next.revision);
+  assert.match(store.read("custom-ui").files["ui/index.html"], /Custom page/);
+  const host = await serve(store, { port: 0, codex: new NoModels() });
+  context.after(() => host.close());
+  const bootstrap = await (await fetch(`${host.url}/api/bootstrap`)).json();
+  const response = await fetch(`${host.url}/api/workflows/custom-ui`, { headers: { "x-design-token": bootstrap.token } });
+  assert.equal(response.status, 200);
+  const customUrl = (await response.json()).customUrl;
+  assert.match(customUrl, /^http:\/\/127\.0\.0\.1:\d+\/custom\/[a-f0-9]{32}$/);
+  assert.match(await (await fetch(customUrl)).text(), /Custom page/);
+});
+
 test("unbound designs run in independently selected directories and resume with their original directory", async context => {
   const { root, store } = fixture(context);
   const definition = store.create("reusable");
@@ -133,6 +180,131 @@ test("template deletion rejects active instances and cascades settled run histor
   assert.throws(() => runtime.deleteWorkflow("doomed"), /does not exist/);
 });
 
+test("settled instances can be deleted in one batch", async context => {
+  const { root, store } = fixture(context);
+  store.create("batch", { project: root });
+  const definition = store.read("batch");
+  store.updateFile("batch", "workflow.ts", 'import {defineWorkflow} from "./sdk.mjs"; export default defineWorkflow({async run(ctx){return ctx.step("fast",()=>1);}});', definition.revision);
+  const runtime = new Runtime(store, new NoModels());
+  context.after(() => runtime.close());
+  const first = runtime.start("batch", { project: root });
+  const second = runtime.start("batch", { project: root });
+  await waitFor(() => runtime.read(first.id), run => run.status === "completed");
+  await waitFor(() => runtime.read(second.id), run => run.status === "completed");
+  const result = runtime.deleteMany([first.id, second.id]);
+  assert.equal(result.deleted.length, 2);
+  assert.deepEqual(runtime.list("batch"), []);
+});
+
+test("persistent workflows stay active, queue typed events, pause and resume, and emit internal triggers", async context => {
+  const { root, store } = fixture(context);
+  const created = store.create("persistent", { project: root });
+  store.updateFile("persistent", "workflow.ts", `import { defineWorkflow } from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) {
+    await ctx.state.set("seen", 0);
+    await ctx.publish("status", { active: true });
+  },
+  async handle(ctx, event) {
+    const seen = Number(ctx.state.get("seen", 0)) + 1;
+    await ctx.state.set("seen", seen);
+    await ctx.publish("controls", { parallelism: ctx.control("parallelism", 0) });
+    await ctx.step("event-" + event.id, async () => ({ name: event.name, node: event.node, data: event.data }));
+    await ctx.publish("last", { name: event.name, node: event.node, data: event.data, seen });
+    if (event.name === "news" && seen === 1) await ctx.emit("analyze", { seen }, { node: "input/analysis" });
+  },
+});`, created.revision);
+  const runtime = new Runtime(store, new NoModels());
+  context.after(() => runtime.close());
+  const run = runtime.start("persistent", { project: root });
+  await waitFor(() => runtime.read(run.id), value => value.persistent && value.phase === "waiting");
+  assert.deepEqual(runtime.read(run.id).outputs.status, { active: true });
+  runtime.setControls(run.id, { parallelism: 3 });
+  runtime.pause(run.id);
+  runtime.injectEvent(run.id, { event: "news", node: "input/news", data: { headline: "A" } });
+  await delay(80);
+  assert.equal(runtime.read(run.id).outputs.last, undefined);
+  assert.equal(runtime.read(run.id).pendingEvents, 1);
+  runtime.continue(run.id);
+  const processed = await waitFor(() => runtime.read(run.id), value => value.state.seen === 2 && value.outputs.last?.name === "analyze" && value.pendingEvents === 0);
+  assert.equal(processed.state.seen, 2);
+  assert.deepEqual(processed.outputs.controls, { parallelism: 3 });
+  assert.equal(processed.outputs.last.node, "input/analysis");
+  assert.ok(Object.values(processed.checkpoints).some(checkpoint => checkpoint.value?.data?.headline === "A"));
+  assert.ok(processed.flow.nodes.some(node => node.id === "input/news"));
+  assert.ok(processed.flow.nodes.some(node => node.id === "input/analysis"));
+  runtime.stop(run.id);
+  await waitFor(() => runtime.read(run.id), value => value.status === "cancelled");
+  runtime.setControls(run.id, { parallelism: 5 });
+  runtime.injectEvent(run.id, { event: "news", node: "input/news", data: { headline: "B" } });
+  const staged = runtime.queueSnapshot(run.id);
+  assert.equal(staged.pending, 1);
+  assert.equal(staged.controls.parallelism, 5);
+  runtime.resume(run.id);
+  await waitFor(() => runtime.read(run.id), value => value.status === "running" && value.phase === "waiting");
+  const resumed = await waitFor(() => runtime.read(run.id), value => value.state.seen === 3);
+  assert.equal(resumed.initialized, true);
+  assert.deepEqual(resumed.outputs.controls, { parallelism: 5 });
+  assert.ok(Object.values(resumed.checkpoints).some(checkpoint => checkpoint.value?.data?.headline === "B"));
+  runtime.stop(run.id);
+  await waitFor(() => runtime.read(run.id), value => value.status === "cancelled");
+  const bulk = runtime.read(run.id);
+  bulk.eventQueue = Array.from({ length: 1000 }, (_, index) => ({ id: `bulk-${index}`, name: "bulk", node: null, data: null, receivedAt: new Date().toISOString(), internal: false }));
+  runtime.save(bulk);
+  runtime.injectEvent(run.id, { event: "spilled", node: "input/news", data: { index: 1000 } });
+  const spilled = runtime.queueSnapshot(run.id, { limit: 1001 });
+  assert.equal(spilled.inline, 1000);
+  assert.equal(spilled.disk, 1);
+  assert.equal(spilled.pending, 1001);
+  assert.equal(spilled.events[0].id, "bulk-0");
+  assert.equal(spilled.events.at(-1).name, "spilled");
+  assert.equal(spilled.events.at(-1).storage, "disk");
+  assert.deepEqual(runtime.clearEventQueue(run.id), { pending: 0, cleared: 1001 });
+  assert.equal(runtime.queueSnapshot(run.id).pending, 0);
+});
+
+test("persistent workflows can register durable scheduled events", async context => {
+  const { root, store } = fixture(context);
+  store.create("scheduled", { project: root });
+  const definition = store.read("scheduled");
+  store.updateFile("scheduled", "workflow.ts", `import {defineWorkflow} from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) {
+    await ctx.schedule.upsert({
+      id: "heartbeat",
+      title: "Heartbeat",
+      event: "schedule.tick",
+      node: "schedule/heartbeat",
+      delayMs: 0,
+      data: { source: "built-in" },
+    });
+    await ctx.publish("status", { active: true });
+  },
+  async handle(ctx, event) {
+    const ticks = Number(ctx.state.get("ticks", 0)) + 1;
+    await ctx.state.set("ticks", ticks);
+    await ctx.publish("last", { name: event.name, data: event.data, ticks });
+  },
+});`, definition.revision);
+  const runtime = new Runtime(store, new NoModels());
+  context.after(() => runtime.close());
+  const run = runtime.start("scheduled", { project: root });
+  await waitFor(() => runtime.read(run.id), value => value.persistent && value.phase === "waiting" && value.schedules?.heartbeat);
+  assert.equal(runtime.listSchedules(run.id).length, 1);
+  runtime.tickSchedules();
+  const processed = await waitFor(() => runtime.read(run.id), value => value.state.ticks === 1 && value.outputs.last?.ticks === 1);
+  assert.equal(processed.schedules.heartbeat.enabled, false);
+  assert.equal(processed.schedules.heartbeat.fires, 1);
+  assert.equal(processed.outputs.last.data.taskId, "heartbeat");
+  assert.ok(processed.flow.nodes.some(node => node.id === "schedule/heartbeat" && node.kind === "schedule"));
+  assert.deepEqual(runtime.removeSchedule(run.id, "heartbeat"), { id: "heartbeat", removed: true });
+  assert.deepEqual(runtime.listSchedules(run.id), []);
+  runtime.stop(run.id);
+  await waitFor(() => runtime.read(run.id), value => value.status === "cancelled");
+});
+
 test("directory traversal filters prefixes, follows directory links and rejects invalid paths", async context => {
   const { root } = fixture(context);
   mkdirSync(join(root, "t"));
@@ -179,6 +351,33 @@ test("workers select scoped directories and saved conversations cannot move or e
   assert.match(completed.outputs.checks[0], /within the run/);
   assert.match(completed.outputs.checks[1], /within the run/);
   assert.match(completed.outputs.checks[2], /cannot change its working directory/);
+});
+
+test("ctx.agent accepts a full access worker", async context => {
+  const { root, store } = fixture(context);
+  store.create("full-access");
+  const codex = new NoModels();
+  const calls = [];
+  const messages = [];
+  codex.newThread = async (workflowId, options) => {
+    const threadId = "worker-full";
+    calls.push(options);
+    codex.known.set(threadId, { workflowId, runId: options.runId, role: "worker" });
+    return threadId;
+  };
+  codex.message = async (threadId, text, options) => {
+    messages.push({ threadId, text, options });
+    return { threadId, turnId: "turn", text: "done", usage: null };
+  };
+  const definition = store.read("full-access");
+  store.updateFile("full-access", "workflow.ts", 'import {defineWorkflow} from "./sdk.mjs";export default defineWorkflow({async run(ctx){const first=await ctx.agent({key:"outside",prompt:"Inspect the host",sandbox:"danger-full-access"});const second=await ctx.agent({key:"follow",threadId:first.threadId,prompt:"Continue with full access",sandbox:"danger-full-access"});return second.text;}});', definition.revision);
+  const runtime = new Runtime(store, codex);
+  context.after(() => runtime.close());
+  const run = runtime.start("full-access", { project: root });
+  const completed = await waitFor(() => runtime.read(run.id), value => value.status === "completed");
+  assert.equal(completed.result, "done");
+  assert.equal(calls[0].sandbox, "danger-full-access");
+  assert.deepEqual(messages.map(message => message.options.sandbox), ["danger-full-access", "danger-full-access"]);
 });
 
 test("a worker tool budget steers once and interrupts after a bounded grace period", async context => {
@@ -232,19 +431,22 @@ test("source collection rejects symlinks", context => {
   assert.throws(() => store.export("demo"), /symlinks/);
 });
 
-test("blueprint phases and intent fields survive portable export and reject dangling membership", context => {
+test("blueprint intent fields survive portable export", context => {
   const { root, store } = fixture(context);
   const workflow = store.create("ideas", { project: root });
-  const requirements = { nodes: [{ id: "read", title: "Read", description: "Collect sources", inputs: "Article URLs", outputs: "Verified notes", constraints: "Keep source citations" }, { id: "write", title: "Write", description: "Create report" }], edges: [{ from: "read", to: "write", kind: "data", label: "Verified notes" }], groups: [{ id: "phase-1", title: "Research", members: ["read", "write"] }] };
+  const requirements = {
+    nodes: [
+      { id: "read", title: "Read", description: "Collect sources", inputs: "Article URLs", outputs: "Verified notes", constraints: "Keep source citations" },
+      { id: "write", title: "Write", description: "Create report" },
+      { id: "fan", kind: "parallel", title: "Fan out", description: "", workers: 8, queueCapacity: 32 },
+      { id: "join", kind: "merge", title: "Join", description: "", workers: 2, batchSize: 5, flushAfterMs: 15000 },
+    ],
+    edges: [{ from: "read", to: "write", kind: "data", label: "Verified notes" }],
+  };
   const saved = store.updateFile("ideas", "requirements.json", JSON.stringify(requirements), workflow.revision);
   const imported = store.import(store.export("ideas"), { id: "ideas-copy", project: root });
   assert.deepEqual(imported.requirements, requirements);
-  for (const members of [["missing"], ["read", "read"]]) {
-    const invalid = { ...requirements, groups: [{ id: "phase-1", title: "Research", members }] };
-    assert.throws(() => store.updateFile("ideas", "requirements.json", JSON.stringify(invalid), saved.revision), /phase member/);
-  }
-  const duplicated = { ...requirements, groups: [...requirements.groups, { id: "phase-2", title: "Draft", members: ["read"] }] };
-  assert.throws(() => store.updateFile("ideas", "requirements.json", JSON.stringify(duplicated), saved.revision), /phase member/);
+  assert.throws(() => store.updateFile("ideas", "requirements.json", JSON.stringify({ ...requirements, nodes: requirements.nodes.map(node => node.id === "join" ? { ...node, batchSize: 0 } : node) }), saved.revision), /batchSize/);
   assert.equal(store.read("ideas").revision, saved.revision);
 });
 
@@ -363,6 +565,22 @@ test("native adapter handles notifications before RPC replies, approvals and int
   assert.ok(client.events(threadId, 0).events.some(event => event.method === "item/completed"));
 });
 
+test("native adapter rewinds a conversation and clears its local event cache", async context => {
+  const { root, store } = fixture(context);
+  store.create("demo", { project: root });
+  const launch = (_binary, args, options) => spawn(process.execPath, [join(packageRoot, "test", "fake-codex.mjs"), ...args], options);
+  const client = new CodexClient(store, { launch, transport: "stdio" });
+  context.after(() => client.close());
+  const threadId = await client.newThread("demo", { cwd: root });
+  const first = await client.message(threadId, "first prompt", { wait: true });
+  const second = await client.message(threadId, "second prompt", { wait: true });
+  assert.equal(existsSync(client.eventPath(threadId)), true);
+  await client.revert(threadId, second.turnId);
+  assert.equal(existsSync(client.eventPath(threadId)), false);
+  const page = await client.turns(threadId, null, { limit: 40 });
+  assert.deepEqual(page.data.map(turn => turn.id), [first.turnId]);
+});
+
 test("HTTP host protects mutations, previews without executing, and reuses its identity", async context => {
   const { root, store } = fixture(context);
   const host = await serve(store, { port: 0, codex: new NoModels() });
@@ -377,6 +595,10 @@ test("HTTP host protects mutations, previews without executing, and reuses its i
   assert.equal((await fetch(`${host.url}/api/workflows`, { method: "POST", body: "{}" })).status, 403);
   const create = await fetch(`${host.url}/api/workflows`, { method: "POST", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ id: "demo", project: root }) });
   assert.equal(create.status, 201);
+  const rename = await fetch(`${host.url}/api/workflows/demo`, { method: "PATCH", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ name: "Renamed demo" }) });
+  assert.equal(rename.status, 200);
+  assert.equal((await rename.json()).manifest.name, "Renamed demo");
+  assert.equal(store.list().find(workflow => workflow.id === "demo").name, "Renamed demo");
   const temporary = await fetch(`${host.url}/api/workflows`, { method: "POST", headers: { origin: host.url, "x-design-token": bootstrap.token }, body: JSON.stringify({ id: "temporary", project: root }) });
   assert.equal(temporary.status, 201);
   assert.equal((await existingHost(store)).url, host.url);
@@ -391,6 +613,115 @@ test("HTTP host protects mutations, previews without executing, and reuses its i
   assert.deepEqual((await removal.json()).deleted, [{ id: "temporary", deleted: true, deletedRuns: 0 }]);
   assert.equal(store.list().some(workflow => workflow.id === "temporary"), false);
   await assert.rejects(serve(store, { port: 0, codex: new NoModels() }), /already owns/);
+});
+
+test("HTTP event endpoint delivers typed input to an active persistent instance", async context => {
+  const { root, store } = fixture(context);
+  const created = store.create("live", { project: root });
+  store.updateFile("live", "workflow.ts", `import { defineWorkflow } from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) { await ctx.publish("ready", { active: true }); },
+  async handle(ctx, event) { await ctx.publish("last", { name: event.name, node: event.node, data: event.data, parallelism: ctx.control("parallelism", 0) }); },
+});`, created.revision);
+  const host = await serve(store, { port: 0, codex: new NoModels() });
+  context.after(() => host.close());
+  const bootstrap = await (await fetch(`${host.url}/api/bootstrap`)).json();
+  const headers = { origin: host.url, "x-design-token": bootstrap.token, "content-type": "application/json" };
+  const started = await fetch(`${host.url}/api/workflows/live/runs`, { method: "POST", headers, body: JSON.stringify({ project: root }) });
+  assert.equal(started.status, 201);
+  const run = await started.json();
+  await waitFor(() => host.runtime.read(run.id), value => value.persistent && value.phase === "waiting");
+  const controls = await fetch(`${host.url}/api/runs/${run.id}/controls`, { method: "POST", headers, body: JSON.stringify({ values: { parallelism: 4 } }) });
+  assert.equal(controls.status, 200);
+  assert.equal((await controls.json()).parallelism, 4);
+  const response = await fetch(`${host.url}/api/runs/${run.id}/events`, { method: "POST", headers, body: JSON.stringify({ event: "news", node: "input/news", data: { headline: "H" } }) });
+  assert.equal(response.status, 200);
+  const queued = await response.json();
+  assert.equal(queued.event, "news");
+  assert.equal(queued.node, "input/news");
+  const processed = await waitFor(() => host.runtime.read(run.id), value => value.outputs.last?.data?.headline === "H");
+  assert.equal(processed.outputs.last.node, "input/news");
+  assert.equal(processed.outputs.last.parallelism, 4);
+  host.runtime.stop(run.id);
+  await waitFor(() => host.runtime.read(run.id), value => value.status === "cancelled");
+  const stagedControls = await fetch(`${host.url}/api/runs/${run.id}/controls`, { method: "POST", headers, body: JSON.stringify({ values: { parallelism: 9 } }) });
+  assert.equal(stagedControls.status, 200);
+  const stagedEvent = await fetch(`${host.url}/api/runs/${run.id}/events`, { method: "POST", headers, body: JSON.stringify({ event: "news", node: "input/news", data: { headline: "Later" } }) });
+  assert.equal(stagedEvent.status, 200);
+  const queue = await (await fetch(`${host.url}/api/runs/${run.id}/queue`, { headers })).json();
+  assert.equal(queue.pending, 1);
+  assert.equal(queue.controls.parallelism, 9);
+  assert.equal(queue.events[0].data.headline, "Later");
+  const controlView = await (await fetch(`${host.url}/api/runs/${run.id}/controls`, { headers })).json();
+  assert.equal(controlView.controls.parallelism, 9);
+  assert.ok(controlView.history.some(entry => entry.values.parallelism === 9));
+  const cleared = await fetch(`${host.url}/api/runs/${run.id}/queue`, { method: "DELETE", headers });
+  assert.equal(cleared.status, 200);
+  assert.equal((await cleared.json()).pending, 0);
+  assert.equal((await (await fetch(`${host.url}/api/runs/${run.id}/queue`, { headers })).json()).pending, 0);
+});
+
+test("HTTP schedules are durable, visible and removable", async context => {
+  const { root, store } = fixture(context);
+  const created = store.create("scheduled-live", { project: root });
+  store.updateFile("scheduled-live", "workflow.ts", `import { defineWorkflow } from "./sdk.mjs";
+export default defineWorkflow({
+  persistent: true,
+  async run(ctx) { await ctx.publish("ready", { active: true }); },
+  async handle(ctx, event) { await ctx.publish("last", { name: event.name, data: event.data }); },
+});`, created.revision);
+  const host = await serve(store, { port: 0, codex: new NoModels() });
+  context.after(() => host.close());
+  const bootstrap = await (await fetch(`${host.url}/api/bootstrap`)).json();
+  const headers = { origin: host.url, "x-design-token": bootstrap.token, "content-type": "application/json" };
+  const started = await fetch(`${host.url}/api/workflows/scheduled-live/runs`, { method: "POST", headers, body: JSON.stringify({ project: root }) });
+  assert.equal(started.status, 201);
+  const run = await started.json();
+  await waitFor(() => host.runtime.read(run.id), value => value.persistent && value.phase === "waiting");
+
+  const createdSchedule = await fetch(`${host.url}/api/runs/${run.id}/schedules`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ id: "heartbeat", title: "Heartbeat", delayMs: 100, event: "schedule.tick", data: { source: "http" } }),
+  });
+  assert.equal(createdSchedule.status, 201);
+  const schedule = await createdSchedule.json();
+  assert.equal(schedule.id, "heartbeat");
+  assert.equal(schedule.event, "schedule.tick");
+  assert.ok(schedule.nextAt);
+  const listed = await (await fetch(`${host.url}/api/runs/${run.id}/schedules`, { headers })).json();
+  assert.deepEqual(listed.map(task => task.id), ["heartbeat"]);
+  await delay(150);
+  host.runtime.tickSchedules();
+  const fired = await waitFor(() => host.runtime.read(run.id), value => value.outputs.last?.data?.source === "http");
+  assert.equal(fired.schedules.heartbeat.fires >= 1, true);
+  assert.ok(fired.flow.nodes.some(node => node.id === "schedule/heartbeat" && ["running", "completed", "planned"].includes(node.status)));
+  host.runtime.stop(run.id);
+  await waitFor(() => host.runtime.read(run.id), value => value.status === "cancelled");
+  const removed = await fetch(`${host.url}/api/runs/${run.id}/schedules/heartbeat`, { method: "DELETE", headers });
+  assert.equal(removed.status, 200);
+  assert.equal((await removed.json()).removed, true);
+  assert.deepEqual(await (await fetch(`${host.url}/api/runs/${run.id}/schedules`, { headers })).json(), []);
+});
+
+test("HTTP design mode starts solo and can switch to team", async context => {
+  const { root, store } = fixture(context);
+  store.create("mode-http", { project: root });
+  const host = await serve(store, { port: 0, codex: new NoModels() });
+  context.after(() => host.close());
+  const bootstrap = await (await fetch(`${host.url}/api/bootstrap`)).json();
+  const headers = { origin: host.url, "x-design-token": bootstrap.token, "content-type": "application/json" };
+  const initial = await (await fetch(`${host.url}/api/workflows/mode-http/team`, { headers })).json();
+  assert.equal(initial.mode, "solo");
+  assert.equal(initial.roles.designer, null);
+  const switched = await fetch(`${host.url}/api/workflows/mode-http/team/mode`, { method: "POST", headers, body: JSON.stringify({ mode: "team" }) });
+  assert.equal(switched.status, 200);
+  const team = await switched.json();
+  assert.equal(team.mode, "team");
+  const back = await fetch(`${host.url}/api/workflows/mode-http/team/mode`, { method: "POST", headers, body: JSON.stringify({ mode: "solo" }) });
+  assert.equal(back.status, 200);
+  assert.equal((await back.json()).mode, "solo");
 });
 
 test("CLI new, list, syntax check and portable migration require no backend", context => {

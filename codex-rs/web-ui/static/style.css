@@ -295,6 +295,54 @@ body.sidebar-collapsed .sidebar-reopen { display: inline-grid; }
 .change-file small, .event-row small { color: var(--dim); font-size: 9px; }
 .event-dot { width: 6px; height: 6px; margin: 3px 2px 0; border-radius: 50%; background: #83bcae; }
 
+.activity-inspector { display: grid; gap: 10px; }
+.activity-toolbar { position: sticky; top: 0; z-index: 2; display: grid; gap: 8px; margin: 0 -14px; padding: 8px 14px 10px; background: var(--panel); }
+.activity-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.activity-scope { display: inline-flex; min-width: 0; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
+.activity-scope button { display: inline-flex; min-width: 0; align-items: center; gap: 5px; min-height: 24px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--dim); font-size: 9px; }
+.activity-scope button[aria-pressed="true"] { background: var(--panel-hover); color: var(--text); }
+.activity-scope button span, .activity-filters button span { color: var(--dim); font-size: 8px; font-variant-numeric: tabular-nums; }
+.activity-scope button:disabled { cursor: default; opacity: .45; }
+.activity-clear { flex: 0 0 auto; min-height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--dim); font-size: 9px; }
+.activity-clear:hover { color: var(--text); }
+.activity-search { display: flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--dim); }
+.activity-search .ui-icon { width: 13px; height: 13px; flex: 0 0 auto; }
+.activity-search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-family: inherit; font-size: 11px; line-height: 1.4; }
+.activity-search input::placeholder { color: var(--dim); }
+.activity-search:focus-within { border-color: color-mix(in srgb, var(--green) 42%, var(--line)); }
+.activity-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.activity-filters button { display: inline-flex; min-height: 24px; align-items: center; gap: 5px; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 9px; }
+.activity-filters button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--text); }
+.activity-meta { display: flex; justify-content: space-between; gap: 8px; color: var(--dim); font-size: 9px; }
+.activity-list { display: grid; gap: 6px; }
+.activity-event { overflow: hidden; border: 1px solid var(--line-soft); border-radius: 6px; background: color-mix(in srgb, var(--panel-raised) 72%, transparent); }
+.activity-event summary { display: grid; min-height: 42px; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; cursor: pointer; list-style: none; }
+.activity-event summary::-webkit-details-marker { display: none; }
+.activity-event summary:focus-visible { outline: 1px solid var(--green); outline-offset: -2px; }
+.activity-event[open] summary { border-bottom: 1px solid var(--line-soft); }
+.activity-icon { display: grid; width: 20px; height: 20px; place-items: center; border: 1px solid var(--line); border-radius: 5px; color: var(--teal); }
+.activity-icon .ui-icon { width: 12px; height: 12px; }
+.activity-icon[data-kind="turn"] { color: var(--green); }
+.activity-icon[data-kind="error"] { border-color: color-mix(in srgb, var(--red) 38%, var(--line)); color: var(--red); }
+.activity-event-copy { display: grid; min-width: 0; gap: 2px; }
+.activity-event-copy strong, .activity-event-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-event-copy strong { color: var(--text); font-size: 10px; font-weight: 560; }
+.activity-event-copy small { color: var(--dim); font-size: 9px; }
+.activity-event-side { display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 9px; white-space: nowrap; }
+.activity-event-side time { font-variant-numeric: tabular-nums; }
+.activity-count { padding: 1px 4px; border-radius: 999px; background: var(--panel-hover); color: var(--muted); font-size: 8px; }
+.activity-chevron { width: 12px; height: 12px; transition: transform 120ms ease; }
+.activity-event[open] .activity-chevron { transform: rotate(90deg); }
+.activity-event-body { padding: 9px; }
+.activity-event-meta { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: var(--dim); font-size: 9px; }
+.activity-event-meta code { overflow: hidden; color: var(--muted); font: 9px ui-monospace, SFMono-Regular, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.activity-payload { max-height: 320px; margin: 0; padding: 8px; border: 1px solid var(--line-soft); border-radius: 5px; overflow: auto; background: var(--canvas); color: var(--muted); font: 10px/1.55 ui-monospace, SFMono-Regular, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-event-actions { display: flex; justify-content: flex-end; margin-top: 7px; }
+.activity-event-actions button, .activity-empty button { display: inline-flex; min-height: 24px; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); font-size: 9px; }
+.activity-event-actions button:hover, .activity-empty button:hover { background: var(--panel-hover); color: var(--text); }
+.activity-event-actions .ui-icon { width: 12px; height: 12px; }
+.activity-empty button { margin: 10px auto 0; }
+
 .approval-layer { position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: transparent; color: var(--text); }
 .approval-layer[open] { display: block; }
 .approval-layer[hidden] { display: none; }

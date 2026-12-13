@@ -26,8 +26,10 @@ transport is retained for deterministic protocol fixtures; raw JSON lines are no
 sent to a native WebSocket socket. The small WebSocket implementation is bundled
 with the workbench, without adding runtime npm installation.
 
-New worker threads use the execution directory selected for their run as cwd, workspace-write by default, and
-on-request approval. Read-only can be selected per call.
+New worker threads use the execution directory selected for their run as cwd and
+workspace-write by default. `sandbox` can be `read-only`, `workspace-write`, or
+`danger-full-access` per call. Full Access also disables approval prompts for
+that worker thread; the other modes keep on-request approvals.
 `cwd` optionally selects an existing subdirectory of the run's execution directory,
 using a relative or absolute path. Canonical paths are checked so symlinks cannot
 move a worker outside the project. Each conversation retains its original directory;
@@ -39,9 +41,8 @@ return its required final format without more tools; after five additional calls
 it interrupts the turn. The saved worker record and graph inspector show the count
 and limit. An interrupted worker may leave no answer, so callers must handle that
 case honestly rather than scoring it as a wrong prediction.
-This API cannot request
-Full Access or remove approvals. Custom orchestration runs with local OS
-privileges separately; the thread sandbox is not a sandbox for orchestration code.
+Custom orchestration runs with local OS privileges separately; the thread sandbox
+is not a sandbox for orchestration code.
 
 Give a saved threadId to continue its conversation. The host rejects concurrent
 turns in the same thread. Different fresh threads can run concurrently. All

@@ -7,12 +7,15 @@ owns model access, execution records and the application shell.
 | Need | Read |
 | --- | --- |
 | Implement sequential, parallel or bounded looping work | workflow.md |
+| Build a long-lived workflow with typed event inputs and durable state | workflow.md |
+| Change parallelism, budgets or other live parameters while an instance runs | workflow.md |
 | Declare the implementation diagram or add dynamic tasks, groups and results | graph.md |
 | Run Codex, reuse a conversation, observe or interrupt it | agents.md |
-| Work with the shared canvas, Lead and specialist team | team.md |
+| Work with the shared canvas, one designer or an optional team | team.md |
 | Manage pinned instances in the app, replay nodes and browse files | instances.md |
 | Ask a Supervisor, pause dispatch or enable bounded event updates | supervisor.md |
 | Compose the fixed application UI and inspect live previews | ui.md |
+| Ship a fully custom frontend with dropdowns, subpages and its own layout | ui.md |
 | Save results, understand checkpoints and portable exports | storage.md |
 | Call workbench HTTP APIs or subscribe to changes | http.md |
 
@@ -22,8 +25,8 @@ owns model access, execution records and the application shell.
   (`workflow.ts` or `workflow.mjs`). ID must match its installed directory.
 - requirements.json: user-authored functional blocks and links, not a scheduler.
 - flow.json: implementation diagram maintained with the code, pinned for each run.
-- workflow.ts: default export of `defineWorkflow({run, actions?})` from ./sdk.mjs.
-- ui.json: built-in panels and optional preview data, rendered without running code.
+- workflow.ts: default export of `defineWorkflow({persistent?, run, handle?, actions?})` from ./sdk.mjs.
+- ui.json: built-in panels or `mode: "custom"` with a sandboxed HTML entry and bridge.
 - sdk.mjs / sdk.d.ts / interfaces/: host-installed APIs; do not rewrite them.
 - binding.json: machine-local architect/builder thread bindings and optional legacy project default, never exported.
 
@@ -38,10 +41,13 @@ then associate each block's `implementation` with file or step keys. Preview
 the implementation in flow.json and use the graph API for meaningful dynamic
 tasks/results. It is separate from the user's requirements; see graph.md. Preview
 updates after valid files are saved. Do not call a model to schedule deterministic
-work. Use independent agents only when their benefit justifies their cost.
+work. Persistent workflows can register durable timers with `ctx.schedule`; each
+firing is an event handled by the same dispatcher. Use independent agents only
+when their benefit justifies their cost.
 Designs are reusable across directories. The user chooses the execution directory
-when starting each run. Use ctx.project for target project files; the design team's
-working directory contains workflow source, not the selected execution project.
+when starting each run. Use ctx.project for target project files; the design
+conversation's working directory contains workflow source, not the selected
+execution project.
 
 Host configuration and approval decisions remain authoritative. Import, file
 editing and preview never execute workflow code. A run explicitly executes local

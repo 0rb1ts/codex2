@@ -26,7 +26,7 @@ const answer = request => {
   thread.active = true;
   thread.items = [];
   emit("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
-  const userItem = { id: `user-${itemSequence}`, type: "userMessage", content: request.params.input.map(part => part.type === "text" ? { type: "text", text: part.text } : part) };
+  const userItem = { id: `user-${itemSequence}`, ...(request.params.clientUserMessageId ? { clientId: request.params.clientUserMessageId } : {}), type: "userMessage", content: request.params.input.map(part => part.type === "text" ? { type: "text", text: part.text } : part) };
   thread.items.push(userItem);
   emit("item/completed", { threadId, turnId, item: userItem });
   let answerText = "Ready as designed.";
@@ -137,13 +137,30 @@ createInterface({ input: process.stdin }).on("line", line => {
   else if (request.method === "turn/steer") {
     result = { turnId: request.params.expectedTurnId };
     const thread = threads.get(request.params.threadId);
-    thread?.complete?.();
-    if (thread) thread.complete = null;
+    const steerInput = request.params.input || [];
+    const steerText = steerInput.filter(part => part.type === "text").map(part => part.text).join("\n");
+    const deliver = () => {
+      const item = { id: `user-steer-${++sequence}`, ...(request.params.clientUserMessageId ? { clientId: request.params.clientUserMessageId } : {}), type: "userMessage", content: steerInput };
+      emit("item/started", { threadId: request.params.threadId, turnId: request.params.expectedTurnId, item });
+      thread?.items.push(item);
+      emit("item/completed", { threadId: request.params.threadId, turnId: request.params.expectedTurnId, item });
+      thread?.complete?.();
+      if (thread) thread.complete = null;
+    };
+    if (steerText.includes("slow steer")) setTimeout(deliver, 350);
+    else deliver();
   } else if (request.method === "turn/interrupt") {
     const complete = () => { emit("turn/completed", { threadId: request.params.threadId, turn: { id: request.params.turnId, status: "interrupted", items: [] } }); if (threads.has(request.params.threadId)) threads.get(request.params.threadId).active = false; };
     const delay = Number(process.env.CODEX_DESIGN_FIXTURE_SLOW_INTERRUPT || 0);
     if (delay) setTimeout(complete, delay);
     else complete();
+  } else if (request.method === "thread/revert") {
+    const thread = threads.get(request.params.threadId);
+    const turns = thread?.turns || [];
+    const index = turns.findIndex(turn => turn.id === request.params.beforeTurnId);
+    if (index >= 0) thread.turns = turns.slice(0, index);
+    emit("thread/reverted", { threadId: request.params.threadId, beforeTurnId: request.params.beforeTurnId });
+    result = { threadId: request.params.threadId, beforeTurnId: request.params.beforeTurnId };
   } else if (request.method === "model/list") result = { data: [
     { id: "fixture-model", model: "fixture-model", displayName: "Fixture model", isDefault: true, defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
     { id: "fixture-fast", model: "fixture-fast", displayName: "Fixture fast", isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }] },

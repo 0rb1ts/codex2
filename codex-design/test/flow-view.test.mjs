@@ -23,13 +23,14 @@ test("main flow separates declared business steps from notes, intermediate resul
     task("source", { kind: "input", origin: "dynamic", parent: "stage" }),
     task("note", { kind: "note" }), task("artifact", { kind: "artifact", parent: "stage" }),
     task("observed", { origin: "observed" }), task("output/result", { kind: "artifact", origin: "observed" }),
+    task("running-step", { origin: "observed", status: "running" }),
     task("review", { kind: "review", origin: "observed", status: "waiting_review" }),
     task("final", { kind: "output" }), task("parallel", { kind: "parallel" }),
     task("branch", { origin: "dynamic", parent: "parallel" }),
     task("planned-agent", { kind: "agent", origin: "dynamic", parent: "stage", status: "planned" }),
     task("planned-check", { origin: "dynamic", parent: "stage", status: "planned" }),
   ], edges: [{ from: "planned-check", to: "final", kind: "dependency" }] };
-  assert.deepEqual([...mainFlowIds(graph)], ["work", "review", "final", "parallel", "branch", "planned-agent", "planned-check"]);
+  assert.deepEqual([...mainFlowIds(graph)], ["work", "running-step", "review", "final", "parallel", "branch", "planned-agent", "planned-check"]);
   assert.deepEqual([...mainFlowIds({ nodes: [task("step", { origin: "observed" }), task("result", { kind: "artifact", origin: "observed" })], edges: [] })], ["step"]);
   assert.deepEqual([...mainFlowIds({ nodes: [task("result", { kind: "artifact", origin: "observed" })], edges: [] })], ["result"]);
 });

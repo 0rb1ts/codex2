@@ -31,12 +31,13 @@ reviews, outputs and usage. The builder cannot start runs.
 
 | Action | Effect |
 | --- | --- |
-| Pause | Holds future step/agent dispatch in the live process |
-| Continue | Releases paused dispatch |
+| Pause | Holds future step/agent dispatch and new persistent event delivery in the live process |
+| Continue | Releases paused dispatch and delivers queued persistent events |
 | Stop | Interrupts agents and terminates the workflow process |
 | Resume | Reopens an interrupted/cancelled/failed pinned instance |
 | Rerun as new instance | Creates a fresh instance from the pinned source |
 | Delete instance | Removes a non-live instance directory |
+| Delete selected | Removes multiple settled instances after one confirmation |
 | Replay node | Invalidates that node's checkpoint and downstream checkpoints, then resumes; completed earlier work is reused |
 | Send input | Sends a saved follow-up to the node's worker conversation |
 
@@ -45,6 +46,28 @@ replayed independently; replay its parent step or rerun the instance. A replay
 clears saved reviews reachable from the replayed node so human gates are asked
 again. Custom input is available through `ctx.input(key, fallback)` and is
 passed to workers created by the replayed step.
+
+Persistent instances stay live after initialization and show `Waiting for
+event` while idle. Event input forms and `POST /api/runs/RUN/events` add typed
+events to their queue. Events keep queuing while paused and are delivered in
+order after Continue. State, completed checkpoints and the event queue are saved
+in the instance, so Resume continues an already initialized persistent
+workflow. See [workflow.md](workflow.md) for the event API.
+
+The queue is durable across pause, Stop and host restarts. The first 1000
+events stay in `state.json`; later events spill to `queue/event-*.json` under
+the instance directory, up to 20,000 events / 128 MiB. Events may also be
+queued while an interrupted, cancelled or failed instance is not live, then
+delivered after Resume. `GET /api/runs/RUN/queue` inspects the durable queue;
+`DELETE /api/runs/RUN/queue` clears pending events without deleting current
+work or checkpoints. Rerun is intentionally fresh and does not inherit the old
+queue.
+
+Controls are a last-write-wins register rather than an unbounded FIFO: the
+latest values are saved with the instance and are applied immediately when it
+is live, or at startup when it resumes. Recent patches remain available through
+`GET /api/runs/RUN/controls` and `ctx.controlHistory()`. A workflow that needs
+one action per change should use events instead of controls.
 
 ## Instance files
 

@@ -122,7 +122,7 @@ test("graph browser interactions remain readable, filterable, navigable and read
   await page.evaluate(graph => window.flow.set(graph, { key: "large" }), large);
   await page.waitForFunction(() => document.querySelector("[data-flow-summary]").textContent.includes("701 nodes"));
   assert.deepEqual(await canvas.evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop })), viewport);
-  const kinds = ["task", "agent", "decision", "parallel", "loop", "review", "input", "output", "artifact", "note"];
+  const kinds = ["task", "agent", "decision", "parallel", "loop", "review", "schedule", "input", "output", "artifact", "note"];
   const visual = {
     nodes: kinds.map((kind, index) => node(`visual-${kind}`, { kind, title: `${kind} node`, status: kind === "agent" ? "running" : "completed", position: { x: 60 + index % 4 * 270, y: 50 + Math.floor(index / 4) * 170 } })),
     edges: [{ from: "visual-task", to: "visual-agent", kind: "data" }, { from: "visual-decision", to: "visual-parallel", kind: "dependency" }, { from: "visual-loop", to: "visual-review", kind: "feedback" }],
@@ -130,14 +130,16 @@ test("graph browser interactions remain readable, filterable, navigable and read
   await page.evaluate(graph => { window.visualGraph = graph; window.flow.set(graph, { key: "visual", run: { agents: {}, reviews: {}, outputs: {}, checkpoints: {} } }); }, visual);
   await page.locator('[data-flow-view="all"]').click();
   await page.locator("[data-flow-layout]").selectOption("authored");
-  await page.waitForFunction(() => document.querySelectorAll(".flow-node").length === 10);
+  await page.waitForFunction(() => document.querySelectorAll(".flow-node").length === 11);
   const appearance = await page.locator(".flow-node").evaluateAll(elements => elements.map(element => ({ kind: element.dataset.kind, shape: element.querySelector(".flow-node-shape path").getAttribute("d"), color: getComputedStyle(element.querySelector(".flow-node-shape path")).fill })));
   assert.ok(new Set(appearance.map(item => item.shape)).size >= 7);
   assert.ok(new Set(appearance.map(item => item.color)).size >= 8);
   const running = page.locator('[data-flow-node="visual-agent"]');
   assert.equal(await running.locator(".flow-node-shape").evaluate(element => getComputedStyle(element).animationName), "flow-running-pulse");
-  assert.equal(await running.locator(".flow-node-shape").evaluate(element => getComputedStyle(element).animationDuration), "3.4s");
-  assert.equal(await page.locator('.flow-edge[data-kind=data]').evaluate(element => getComputedStyle(element).strokeDasharray), "none");
+  assert.equal(await running.locator(".flow-node-shape").evaluate(element => getComputedStyle(element).animationDuration), "1.8s");
+  assert.match(await page.locator("[data-flow-now]").textContent(), /Running now/);
+  assert.equal(await page.locator('.flow-edge[data-kind=data]').evaluate(element => getComputedStyle(element).animationName), "flow-edge-dash");
+  assert.notEqual(await page.locator('.flow-edge[data-kind=data]').evaluate(element => getComputedStyle(element).strokeDasharray), "none");
   assert.notEqual(await page.locator('.flow-edge[data-kind=dependency]').evaluate(element => getComputedStyle(element).strokeDasharray), "none");
   assert.notEqual(await page.locator('.flow-edge[data-kind=feedback]').evaluate(element => getComputedStyle(element).strokeDasharray), "none");
   assert.equal(await page.locator('.flow-edge[data-to="visual-agent"]').getAttribute("data-active"), "true");
@@ -169,6 +171,7 @@ test("graph browser interactions remain readable, filterable, navigable and read
   await page.evaluate(() => { window.visualGraph.nodes.find(node => node.kind === "agent").status = "running"; window.flow.set(window.visualGraph, { key: "visual", run: { agents: {}, reviews: {}, outputs: {}, checkpoints: {} } }); });
   await page.waitForFunction(() => document.querySelector('[data-flow-node="visual-agent"]').dataset.state === "running");
   assert.equal(await running.locator(".flow-node-shape").evaluate(element => getComputedStyle(element).animationName), "none");
+  assert.notEqual(await page.locator('.flow-edge[data-active=true]').evaluate(element => getComputedStyle(element).animationName), "flow-edge-dash");
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, []);
 });

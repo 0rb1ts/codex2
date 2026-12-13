@@ -1,11 +1,11 @@
 # Codex Design
 
-Workbench version 0.5. The portable workflow/SDK format remains v1 compatible.
+Workbench version 0.6. The portable workflow/SDK format remains v1 compatible.
 
-An independent workflow workbench. You talk to a Lead/architect who coordinates
-a Codex design team sharing one requirement canvas. The builder writes the
-TypeScript workflow and fixed-component UI; benchmark and regression teammates
-generate cases, run them and record tuning evidence. The design workspace is
+An independent workflow workbench. New designs start with one Designer sharing
+the requirement canvas with you; the same agent owns source, UI, preview and
+tests. Team mode is optional for large designs: a Lead can delegate implementation
+to a builder and use benchmark/regression teammates. The design workspace is
 deliberately only Canvas, Source and Preview; it is
 not an instance manager. The standalone application is the runtime workspace,
 with an instance rail, lifecycle controls, files, results and activity. Templates
@@ -48,23 +48,23 @@ Official Codex credentials and history are not copied or modified by this packag
 
 One workflow contains portable `design.json`, `requirements.json`, `workflow.ts`
 and `ui.json`, plus optional `flow.json` for its implementation diagram. The local
-`binding.json` records the Lead/architect, builder, benchmark and regression
-threads and may retain a legacy project default. `team-state.json` is host-owned
-and keeps the shared goal, task board, artifacts and decisions out of the
-portable export.
+`binding.json` records the selected `solo`/`team` mode and the designer,
+Lead/architect, builder, benchmark and regression threads. `team-state.json` is
+host-owned and keeps the shared goal, task board, artifacts and decisions out of
+the portable export.
 Requirements are functional presets, not executable task definitions. Dashed
 blocks mean unimplemented; implementation links and user acceptance are distinct.
 Users can add/edit/delete blocks, connect them, drag them and inspect details.
 
-The Lead receives the canvas once, then only a compact semantic delta when the
-canvas actually changes; unchanged turns carry no canvas payload. It can use
-`canvas_read` / `canvas_apply` for atomic requirement edits and delegates through
-one shared task board. The builder owns source/UI, the benchmark agent owns
+The designer or Lead receives the canvas once, then only a compact semantic delta
+when the canvas actually changes; unchanged turns carry no canvas payload. Both
+can use `canvas_read` / `canvas_apply` for atomic requirement edits. Solo mode
+uses native subagents only for independent, file-disjoint work. Team mode adds
+the shared task board: the builder owns source/UI, the benchmark agent owns
 `benchmarks/`, and the regression agent owns `benchmarks/results/` and `tuning/`.
-The user talks to the Lead; specialists are inspectable team activity rather
-than separate mandatory conversations. See [team.md](docs/team.md). The design
-editor no longer hosts a Supervisor; a Supervisor belongs to a running
-application instance.
+The mode toggle lives in the conversation header; switching keeps both
+conversations. See [team.md](docs/team.md). The design editor no longer hosts a
+Supervisor; a Supervisor belongs to a running application instance.
 
 The team composer supports the same everyday chat behavior as Codex web: Enter
 sends, Shift+Enter and Ctrl/Cmd+Enter insert a newline, and the paperclip button,
@@ -122,6 +122,10 @@ The builder edits real source and UI configuration. Valid saves update previews
 live; local editor drafts survive changes and stale saves are rejected. The fixed
 shell owns typography, layout, colors, errors, approval controls and agent chat.
 The same document/table/cards/metrics/logs/form components render previews and apps.
+When those components are insufficient, `ui.json` can switch to `mode: "custom"`
+and point at `ui/index.html`. The custom app runs in a sandboxed loopback iframe
+without workbench credentials, receives outputs and run status over a postMessage
+bridge, and can send persistent events or workflow actions back to the host.
 
 The Source view is an IDE-like tree with syntax highlighting for JS/TS, Python,
 Rust, Go, JSON, YAML, TOML, INI/Dotenv, Shell, HTML/XML, CSS, SQL, GraphQL,
@@ -131,6 +135,14 @@ save/reload and **Open in IDE**.
 Workflow code uses `step`, `parallel`, `repeat`, `agent`, `publish`, `log` and
 `review`. Each run pins its source and UI, persists checkpoints/results, and can
 be inspected, stopped or explicitly resumed after checking interrupted effects.
+Persistent workflows set `persistent: true` and expose `handle(ctx, event)`; the
+instance remains active while idle, accepts events through multiple named input
+interfaces, keeps a durable `ctx.state`, and can queue internal triggers with
+`ctx.emit`. Pause holds new event dispatch and queued events survive
+continue/resume. See [workflow.md](docs/workflow.md).
+Live `ctx.control()` values can be changed from a `mode: "control"` form or a
+custom UI bridge without restarting the instance; use them for parallelism,
+budgets and other runtime parameters.
 Native worker conversations support viewing, steering and saved followups.
 Reasoning and tool events are expandable; approval decisions require user action.
 
@@ -152,10 +164,15 @@ Human acceptance and uncertain-effect recovery stay explicit user decisions.
 The design workspace lists only templates. It has no global instance sidebar:
 design is for shaping a workflow, not for managing a run history. The
 standalone app at `/apps/ID` owns the instance rail and lifecycle controls.
+`/apps/ID/full` mounts only the application surface for full-screen or embedded
+use; the app toolbar links to it and preserves the selected `?run=` instance.
 Templates can be deleted individually or in bulk from the library. Deletion is
 refused while one of their instances or a design-team turn is active, and the
 confirmation explicitly includes the saved instances that will be removed with
 the template.
+Templates can be renamed from the workspace header or the library row. Renaming
+changes only the display name; the template ID, source, instances and team
+conversations remain attached.
 Its rail shows the current Template separately above the instances; opening the
 app without `?run=` selects that template. The Workflow tab displays its latest
 declaration, while selecting an instance displays the graph pinned to that run.
@@ -204,7 +221,9 @@ runs remain viewable. This does not reconstruct all branches of arbitrary source
 or change running code when the diagram is edited.
 
 Workflow code runs as trusted local code with the user's OS privileges. Codex
-threads separately use read-only/workspace-write and on-request approvals.
+threads separately use read-only, workspace-write, or danger-full-access;
+read-only/workspace-write keep on-request approvals while Full Access disables
+them for that worker.
 Import and preview never execute workflow code or install dependencies.
 
 ## Portability and interface disclosure
@@ -228,12 +247,12 @@ documented separately. Unsupported capabilities are explicitly listed.
 
 ## Current boundary
 
-This is the fourth working version of the new architecture. It does not migrate
+This is the current working version of the new architecture. It does not migrate
 old Blueprint runtime databases, reconstruct arbitrary code into an editable
 execution graph, hot-swap running code, support arbitrary Supervisor policies,
 allocate worktrees, enforce whole-workflow token budgets or implement persistent
 cross-run business deduplication. Node replay is checkpoint-based, not a general
-code hot-swap. The design team cannot edit host-owned files; browser edits are
+code hot-swap. The design conversation cannot edit host-owned files; browser edits are
 limited to text files inside the selected instance root. Arbitrary custom
 frontend code is intentionally outside the v1 UI contract. These need explicit
 host APIs, not invented prompts.

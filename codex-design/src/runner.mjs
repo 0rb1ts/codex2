@@ -7,6 +7,8 @@ let counter = 0;
 const pending = new Map();
 const abort = new AbortController();
 const activeSteps = new Set();
+let runtimeControls = {};
+const controlListeners = new Set();
 
 function request(type, payload = {}) {
   abort.signal.throwIfAborted();
@@ -31,15 +33,68 @@ process.on("message", async message => {
     message.error ? entry.reject(new Error(message.error)) : entry.resolve(message.result);
     return;
   }
+  if (message.type === "control") {
+    runtimeControls = { ...runtimeControls, ...(message.values || {}) };
+    for (const listener of controlListeners) {
+      try { Promise.resolve(listener(structuredClone(runtimeControls))).catch(() => {}); }
+      catch {}
+    }
+    return;
+  }
   if (message.type !== "start") return;
   const scopes = new AsyncLocalStorage();
   const root = { node: null, last: null };
   const scope = () => scopes.getStore() || root;
+  const runtimeState = { ...(message.run.state || {}) };
+  runtimeControls = { ...(message.run.controls || {}) };
+  controlListeners.clear();
+  let currentEvent = null;
   const ctx = {
     runId: message.run.id,
     project: message.run.project,
     signal: abort.signal,
+    get event() { return currentEvent; },
+    control: (key, fallback = null) => Object.hasOwn(runtimeControls, key) ? runtimeControls[key] : fallback,
+    controls: () => structuredClone(runtimeControls),
+    onControl(handler) {
+      if (typeof handler !== "function") throw new Error("onControl requires a function");
+      controlListeners.add(handler);
+      return () => controlListeners.delete(handler);
+    },
     input: (key, fallback = null) => message.run.stepInputs?.[key] ?? fallback,
+    async nextEvent() {
+      const event = await request("event.next");
+      currentEvent = event;
+      return event;
+    },
+    async *events() {
+      while (!abort.signal.aborted) yield await ctx.nextEvent();
+    },
+    emit: (name, data = null, options = {}) => request("event.emit", { event: name, node: options.node || null, data: data === undefined ? null : data }),
+    queue: {
+      size: () => request("queue.size"),
+      inspect: (limit = 20) => request("queue.inspect", { limit }),
+      clear: () => request("queue.clear"),
+    },
+    schedule: {
+      list: () => request("schedule.list"),
+      upsert: task => request("schedule.upsert", { task }),
+      remove: id => request("schedule.remove", { id }),
+    },
+    controlHistory: (limit = 50) => request("control.history", { limit }),
+    state: {
+      get: (key, fallback = null) => Object.hasOwn(runtimeState, key) ? runtimeState[key] : fallback,
+      all: () => structuredClone(runtimeState),
+      async set(key, value) {
+        const saved = await request("state.set", { key, value: value === undefined ? null : value });
+        runtimeState[key] = saved;
+        return saved;
+      },
+      async delete(key) {
+        await request("state.delete", { key });
+        delete runtimeState[key];
+      },
+    },
     graph: {
       node: (key, options = {}) => request("graph.node", { key, options, parent: scope().node }),
       connect: (from, to, options = {}) => request("graph.connect", { from, to, options }),
@@ -110,9 +165,30 @@ process.on("message", async message => {
   };
   try {
     const definition = (await import(pathToFileURL(message.entry).href)).default;
-    const handler = message.run.action ? definition.actions?.[message.run.action] : definition.run;
-    if (typeof handler !== "function") throw new Error("Workflow action does not exist");
-    const result = await scopes.run(root, () => handler(ctx, message.run.input));
+    const action = message.run.action ? definition.actions?.[message.run.action] : null;
+    if (message.run.action && typeof action !== "function") throw new Error("Workflow action does not exist");
+    const persistent = !message.run.action && definition.persistent === true;
+    const hasHandler = persistent && typeof definition.handle === "function";
+    await request("config", { persistent, hasHandler });
+    let result;
+    if (hasHandler) {
+      if (!message.run.initialized) {
+        await scopes.run(root, () => definition.run(ctx, message.run.input));
+        await request("initialized");
+      }
+      while (!abort.signal.aborted) {
+        const event = await ctx.nextEvent();
+        try {
+          await scopes.run(root, () => definition.handle(ctx, event));
+          await request("event.completed", { eventId: event.id });
+        } catch (error) {
+          if (abort.signal.aborted) throw error;
+          await request("event.failed", { eventId: event.id, error: error.message });
+        }
+      }
+      process.exit(0);
+    }
+    result = await scopes.run(root, () => (action || definition.run)(ctx, message.run.input));
     await request("complete", { result: result === undefined ? null : result });
     process.exit(0);
   } catch (error) {

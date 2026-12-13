@@ -9,6 +9,7 @@ import { Store } from "../src/store.mjs";
 import { Runtime } from "../src/runtime.mjs";
 import { Supervisor } from "../src/supervisor.mjs";
 import { createFlow, putFlowNode, connectFlow, validateFlow, projectFlowEvent, legacyFlow } from "../src/flow.mjs";
+import { applyFlowOperations } from "../src/canvas.mjs";
 
 function fixture(context) {
   const root = mkdtempSync(join(tmpdir(), "codex-design-flow-"));
@@ -41,6 +42,21 @@ test("workflow graph validation, portable import and invalid saves preserve the 
   const legacy = store.import(bundle, { id: "older", project: copy.binding.project });
   assert.deepEqual(legacy.flow, { nodes: [], edges: [] });
   assert.throws(() => validateFlow({ nodes: [{ id: "a", title: "A", parent: "b" }, { id: "b", title: "B", parent: "a" }], edges: [] }), /parent cycle/);
+});
+
+test("graph nodes declare validated live controls and flow operations preserve them", () => {
+  const controls = [
+    { key: "parallelism", label: "Parallel workers", type: "range", min: 1, max: 16, step: 1, value: 4 },
+    { key: "mode", label: "Mode", type: "select", options: ["fast", { value: "careful", label: "Careful" }], value: "fast" },
+    { key: "notify", label: "Notify", type: "checkbox", value: true },
+  ];
+  const graph = createFlow({ nodes: [{ id: "summaries", kind: "parallel", title: "Summarize", controls }], edges: [] });
+  assert.deepEqual(graph.nodes[0].controls, controls);
+  assert.throws(() => validateFlow({ nodes: [{ id: "bad", title: "Bad", controls: [{ key: "x", type: "range", min: 5, max: 1 }] }], edges: [] }), /min must not exceed max/);
+  assert.throws(() => validateFlow({ nodes: [{ id: "bad", title: "Bad", controls: [{ key: "x", type: "select", options: ["a", "a"] }] }], edges: [] }), /unique string values/);
+  assert.throws(() => validateFlow({ nodes: [{ id: "bad", title: "Bad", controls: [{ key: "x" }, { key: "x" }] }], edges: [] }), /Duplicate runtime control/);
+  const next = applyFlowOperations({ nodes: [], edges: [] }, [{ op: "add", id: "reader", title: "Reader", fields: { controls } }]);
+  assert.deepEqual(next.nodes[0].controls, controls);
 });
 
 test("execution events preserve explicitly authored task group ownership", () => {
